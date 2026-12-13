@@ -759,6 +759,7 @@ public partial class GameManager : Node
         {
             state.Money -= cost;
             state.Health = 100;
+            _playerKarts.GetValueOrDefault(id)?.RestoreCrown();
             SyncPlayerState(id, state.Score, state.Money, state.Health);
             return true;
         }

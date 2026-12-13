@@ -29,6 +29,7 @@ func capture():
     world.add_child(floor)
     var kart=load("res://kart.tscn").instantiate()
     kart.freeze=true
+    kart.position.y=0.21
     world.add_child(kart)
     kart.call("SetVehicleOption",5)
     var camera=Camera3D.new()

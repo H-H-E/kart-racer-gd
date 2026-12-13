@@ -21,7 +21,8 @@ public partial class RetroNeonCabShell : CanvasLayer
         Paused,
         Settings,
         Credits,
-        Results
+        Results,
+        CrownGarage
     }
 
     public static RetroNeonCabShell Instance { get; private set; }
@@ -35,6 +36,8 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Control _settingsScreen;
     private Control _creditsScreen;
     private Control _resultsScreen;
+    private Control _crownGarageScreen;
+    private CrownShowroom _crownShowroom;
     private RetroScanlineOverlay _scanlineOverlay;
     private RetroVignetteOverlay _crtOverlay;
 
@@ -134,8 +137,12 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Button _dailyRunButton;
     private Label _vehicleLabel;
     private Control _crownCustomization;
-    private Button _crownPaintButton;
     private Button _crownRoofSignButton;
+    private Button[] _crownSwatchButtons = Array.Empty<Button>();
+    private ColorRect[] _crownSwatchIndicators = Array.Empty<ColorRect>();
+    private Button[] _crownViewButtons = Array.Empty<Button>();
+    private Label _crownGaragePaintLabel;
+    private Label _crownGarageStatusLabel;
     private readonly Dictionary<int, Button> _pixelButtons = new();
 
     private FontFile _fontBody;
@@ -168,6 +175,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     private bool _crtEnabled = true;
     private bool _reducedMotion;
     private int _crownPaintIndex;
+    private int _crownSelectedView;
     private bool _crownRoofSignVisible = true;
     private int _selectedVehicleOption;
     private double _score;
@@ -278,6 +286,8 @@ public partial class RetroNeonCabShell : CanvasLayer
                 ShowScreen(ShellScreen.Main);
             else if (_currentScreen == ShellScreen.Results)
                 ExitToMainMenu();
+            else if (_currentScreen == ShellScreen.CrownGarage)
+                ShowScreen(ShellScreen.Main);
 
             GetViewport().SetInputAsHandled();
         }
@@ -417,6 +427,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         AddVisibleScreen(visibleScreens, _gameplayScreen, "gameplay");
         AddVisibleScreen(visibleScreens, _pauseScreen, "paused");
         AddVisibleScreen(visibleScreens, _settingsScreen, "settings");
+        AddVisibleScreen(visibleScreens, _crownGarageScreen, "crown_garage");
         AddVisibleScreen(visibleScreens, _creditsScreen, "credits");
         AddVisibleScreen(visibleScreens, _resultsScreen, "results");
 
@@ -712,7 +723,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     {
         _scanlinesEnabled = enabled;
         if (_scanlineOverlay != null)
-            _scanlineOverlay.Visible = enabled;
+            _scanlineOverlay.Visible = enabled && _currentScreen != ShellScreen.CrownGarage;
         if (_scanlineButton != null)
         {
             _scanlineButton.Text = enabled ? "ON" : "OFF";
@@ -797,6 +808,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _settingsScreen = BuildSettingsScreen();
         _creditsScreen = BuildCreditsScreen();
         _resultsScreen = BuildResultsScreen();
+        _crownGarageScreen = BuildCrownGarageScreen();
 
         _crtWarp.AddChild(_mainMenuScreen);
         _crtWarp.AddChild(_multiplayerScreen);
@@ -805,6 +817,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crtWarp.AddChild(_settingsScreen);
         _crtWarp.AddChild(_creditsScreen);
         _crtWarp.AddChild(_resultsScreen);
+        _crtWarp.AddChild(_crownGarageScreen);
 
         ConfigureScreenFocus(_mainMenuScreen);
         ConfigureScreenFocus(_multiplayerScreen);
@@ -812,6 +825,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         ConfigureScreenFocus(_settingsScreen);
         ConfigureScreenFocus(_creditsScreen);
         ConfigureScreenFocus(_resultsScreen);
+        ConfigureScreenFocus(_crownGarageScreen);
 
         _audioButton = MakePixelButton("FX: ON", true, 112.0f, 34.0f);
         _audioButton.Name = "AudioToggleButton";
@@ -959,20 +973,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         garageColumn.AddChild(_vehicleSubtitleLabel);
 
         VBoxContainer crownCustomization = new() { Name = "CrownVictoriaCustomization", Alignment = BoxContainer.AlignmentMode.Center };
-        crownCustomization.AddThemeConstantOverride("separation", 4);
-        Label customizeLabel = MakeLabel("CROWN VICTORIA SETUP", _fontPixel, 10, Hex("8c89a0"), HorizontalAlignment.Center);
-        crownCustomization.AddChild(customizeLabel);
-        HBoxContainer crownControls = new() { Name = "CrownVictoriaControls", Alignment = BoxContainer.AlignmentMode.Center };
-        crownControls.AddThemeConstantOverride("separation", 6);
-        _crownPaintButton = MakePixelButton("PAINT", false, 204.0f, 34.0f);
-        _crownPaintButton.Name = "CrownPaintButton";
-        _crownPaintButton.Pressed += CycleCrownPaint;
-        crownControls.AddChild(_crownPaintButton);
-        _crownRoofSignButton = MakePixelButton("ROOF SIGN", false, 204.0f, 34.0f);
-        _crownRoofSignButton.Name = "CrownRoofSignButton";
-        _crownRoofSignButton.Pressed += ToggleCrownRoofSign;
-        crownControls.AddChild(_crownRoofSignButton);
-        crownCustomization.AddChild(crownControls);
+        Button customize = MakePixelButton("CUSTOMIZE CROWN  ›", true, 440.0f, 44.0f);
+        customize.Name = "OpenCrownGarageButton";
+        customize.Pressed += OpenCrownGarage;
+        crownCustomization.AddChild(customize);
         _crownCustomization = crownCustomization;
         garageColumn.AddChild(crownCustomization);
         crownCustomization.Visible = false;
@@ -1048,16 +1052,191 @@ public partial class RetroNeonCabShell : CanvasLayer
         RefreshCrownCustomizationLabels();
     }
 
-    private void CycleCrownPaint()
+    /// <summary>Opens the dedicated Crown Victoria customization view (also used by capture tooling).</summary>
+    public void OpenCrownGarage()
     {
-        if (_kart == null || Kart.CrownPaintNames == null || Kart.CrownPaintNames.Length == 0)
+        if (_kart == null || _kart.VehicleOption != 5)
             return;
+        ShowScreen(ShellScreen.CrownGarage);
+    }
 
-        _crownPaintIndex = Mathf.PosMod(_crownPaintIndex + 1, Kart.CrownPaintNames.Length);
+    private Control BuildCrownGarageScreen()
+    {
+        Control screen = FullRectControl("CrownGarageScreen");
+        screen.MouseFilter = Control.MouseFilterEnum.Stop;
+        screen.AddChild(FullRectColor("GarageBackdrop", Hex("090714")));
+        ColorRect topBand = new() { Name = "GarageHeaderBand", Color = Hex("120923"), MouseFilter = Control.MouseFilterEnum.Ignore };
+        topBand.AnchorRight = 1; topBand.AnchorBottom = 0.16f;
+        screen.AddChild(topBand);
+
+        VBoxContainer heading = new() { Name = "GarageHeading", Alignment = BoxContainer.AlignmentMode.Center, MouseFilter = Control.MouseFilterEnum.Ignore };
+        heading.AnchorLeft = 0.04f; heading.AnchorRight = 0.72f; heading.AnchorTop = 0.008f; heading.AnchorBottom = 0.15f;
+        heading.AddThemeConstantOverride("separation", 0);
+        heading.AddChild(MakeLabel("NIGHT SHIFT MOTOR POOL", _fontPixel, 13, Hex("ff2d7a"), HorizontalAlignment.Left));
+        heading.AddChild(MakeLabel("CROWN VICTORIA", _fontOrbitron, 40, Hex("35e7f2"), HorizontalAlignment.Left));
+        screen.AddChild(heading);
+
+        HBoxContainer body = new() { Name = "GarageBody", AnchorLeft = 0.035f, AnchorRight = 0.965f, AnchorTop = 0.19f, AnchorBottom = 0.89f, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        body.AddThemeConstantOverride("separation", 18);
+        PanelContainer previewFrame = new() { Name = "CrownPreviewFrame", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
+        previewFrame.SizeFlagsStretchRatio = 2.35f;
+        previewFrame.AddThemeStyleboxOverride("panel", MakePanelStyle());
+        _crownShowroom = new CrownShowroom { Name = "CrownShowroom", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        previewFrame.AddChild(_crownShowroom);
+        body.AddChild(previewFrame);
+
+        PanelContainer rail = new() { Name = "CrownControlRail", CustomMinimumSize = new Vector2(370, 0), SizeFlagsHorizontal = Control.SizeFlags.Fill, SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Stop };
+        rail.AddThemeStyleboxOverride("panel", MakePanelStyle());
+        VBoxContainer controls = new() { Name = "CrownGarageControls", Alignment = BoxContainer.AlignmentMode.Center, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        controls.AddThemeConstantOverride("separation", 16);
+        rail.AddChild(controls);
+        controls.AddChild(MakeLabel("BODY COLOUR", _fontPixel, 14, Hex("f5c451"), HorizontalAlignment.Left));
+        _crownGaragePaintLabel = MakeLabel("TAXI YELLOW", _fontOrbitron, 22, Hex("f2efff"), HorizontalAlignment.Left);
+        _crownGaragePaintLabel.Name = "CrownPaintName";
+        controls.AddChild(_crownGaragePaintLabel);
+
+        _crownSwatchButtons = new Button[Kart.CrownPaintNames.Length];
+        _crownSwatchIndicators = new ColorRect[_crownSwatchButtons.Length];
+        for (int i = 0; i < _crownSwatchButtons.Length; i++)
+        {
+            int paint = i;
+            HBoxContainer swatchRow = new() { Name = $"CrownSwatchRow{i}", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            swatchRow.AddThemeConstantOverride("separation", 6);
+            ColorRect activeMark = new() { Name = $"CrownSwatchActive{i}", CustomMinimumSize = new Vector2(5, 50), Color = Colors.Transparent, MouseFilter = Control.MouseFilterEnum.Ignore };
+            _crownSwatchIndicators[i] = activeMark;
+            swatchRow.AddChild(activeMark);
+            Button swatch = MakePixelButton(Kart.CrownPaintNames[i], false, 0, 50);
+            swatch.Name = $"CrownPaintSwatch{i}";
+            swatch.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            swatch.Pressed += () => SelectCrownPaint(paint);
+            _crownSwatchButtons[i] = swatch;
+            swatchRow.AddChild(swatch);
+            controls.AddChild(swatchRow);
+        }
+        HSeparator separator = new() { CustomMinimumSize = new Vector2(0, 3) };
+        controls.AddChild(separator);
+        controls.AddChild(MakeLabel("ROOF DISPLAY", _fontPixel, 14, Hex("f5c451"), HorizontalAlignment.Left));
+        _crownRoofSignButton = MakePixelButton("ROOF SIGN  /  ON", true, 0, 48);
+        _crownRoofSignButton.Name = "CrownRoofSignToggle";
+        _crownRoofSignButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _crownRoofSignButton.Pressed += ToggleCrownRoofSign;
+        controls.AddChild(_crownRoofSignButton);
+        controls.AddChild(MakeLabel("INSPECT", _fontPixel, 14, Hex("f5c451"), HorizontalAlignment.Left));
+        HBoxContainer views = new() { Name = "CrownViewChoices", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        views.AddThemeConstantOverride("separation", 6);
+        string[] viewLabels = { "FRONT", "SIDE", "REAR" };
+        _crownViewButtons = new Button[3];
+        for (int i = 0; i < 3; i++)
+        {
+            int view = i;
+            Button viewButton = MakePixelButton(viewLabels[i], i == 0, 94, 42);
+            viewButton.Name = $"CrownView{i}";
+            viewButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            viewButton.Pressed += () => SelectCrownView(view);
+            viewButton.FocusEntered += RefreshCrownViewStyles;
+            viewButton.FocusExited += RefreshCrownViewStyles;
+            _crownViewButtons[i] = viewButton;
+            views.AddChild(viewButton);
+        }
+        controls.AddChild(views);
+        _crownGarageStatusLabel = MakeLabel("CHANGES SAVE AUTOMATICALLY", _fontBody, 22, Hex("8c89a0"), HorizontalAlignment.Center);
+        _crownGarageStatusLabel.Name = "CrownGarageSaveStatus";
+        controls.AddChild(_crownGarageStatusLabel);
+        Control spacer = new() { CustomMinimumSize = new Vector2(0, 8) };
+        controls.AddChild(spacer);
+        Button back = MakePixelButton("‹  BACK TO GARAGE", false, 0, 52);
+        back.Name = "BackToGarageButton";
+        back.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        back.Pressed += () => ShowScreen(ShellScreen.Main);
+        controls.AddChild(back);
+        body.AddChild(rail);
+        screen.AddChild(body);
+
+        Label hint = MakeLabel("ARROWS / D-PAD  MOVE     ENTER / A  SELECT     ESC  BACK", _fontPixel, 11, Hex("8c89a0"), HorizontalAlignment.Center);
+        hint.Name = "GarageNavigationHint";
+        hint.AnchorLeft = 0.03f; hint.AnchorRight = 0.97f; hint.AnchorTop = 0.92f; hint.AnchorBottom = 0.98f;
+        screen.AddChild(hint);
+        return screen;
+    }
+
+    private void RefreshCrownGarage()
+    {
+        if (_crownShowroom == null || _kart == null) return;
+        _crownShowroom.SetAppearance(_crownPaintIndex, _crownRoofSignVisible);
+        if (_crownGaragePaintLabel != null && Kart.CrownPaintNames?.Length > 0)
+            _crownGaragePaintLabel.Text = Kart.CrownPaintNames[Mathf.PosMod(_crownPaintIndex, Kart.CrownPaintNames.Length)];
+        RefreshCrownViewStyles();
+        if (_crownRoofSignButton != null)
+        {
+            _crownRoofSignButton.Text = $"ROOF SIGN  /  {(_crownRoofSignVisible ? "ON" : "OFF")}";
+            ApplyPixelButtonStyle(_crownRoofSignButton, _crownRoofSignVisible);
+        }
+        for (int i = 0; i < _crownSwatchButtons.Length; i++)
+        {
+            bool selected = i == _crownPaintIndex;
+            Button button = _crownSwatchButtons[i];
+            Color[] paints = { Hex("f2b705"), Hex("19263d"), Hex("e9e5d6") };
+            Color[] ink = { Hex("090717"), Hex("f2efff"), Hex("090717") };
+            Color paint = paints[i];
+            button.Text = Kart.CrownPaintNames[i];
+            StyleBoxFlat normal = MakeButtonStyle(paint, selected ? Hex("35e7f2") : Hex("8c89a0"), Hex("080612"));
+            normal.SetBorderWidthAll(selected ? 4 : 2);
+            button.AddThemeStyleboxOverride("normal", normal);
+            button.AddThemeStyleboxOverride("hover", MakeButtonStyle(paint.Lightened(0.16f), Hex("fff0a8"), Hex("080612")));
+            button.AddThemeStyleboxOverride("pressed", MakeButtonStyle(paint.Darkened(0.12f), Hex("ff7eb6"), Hex("080612")));
+            StyleBoxFlat focus = MakeButtonStyle(paint, Hex("ff2d7a"), Hex("080612"));
+            focus.SetBorderWidthAll(3);
+            button.AddThemeStyleboxOverride("focus", focus);
+            _crownSwatchIndicators[i].Color = selected ? Hex("35e7f2") : Colors.Transparent;
+            button.AddThemeColorOverride("font_color", ink[i]);
+            button.AddThemeColorOverride("font_hover_color", ink[i]);
+            button.AddThemeColorOverride("font_pressed_color", ink[i]);
+            button.AddThemeColorOverride("font_focus_color", ink[i]);
+        }
+    }
+
+    private void SelectCrownPaint(int paint)
+    {
+        if (_kart == null) return;
+        _crownPaintIndex = Mathf.PosMod(paint, Kart.CrownPaintNames.Length);
         _kart.SetCrownPaint(_crownPaintIndex);
         RefreshCrownCustomizationLabels();
-        SaveSettings();
+        SetGarageSaveFeedback(SaveSettings());
         AudioManager.Instance?.PlayUiHover();
+    }
+
+    private void SelectCrownView(int view)
+    {
+        _crownSelectedView = Mathf.Clamp(view, 0, 2);
+        _crownShowroom?.SetView(view);
+        RefreshCrownViewStyles();
+    }
+
+    private void RefreshCrownViewStyles()
+    {
+        for (int i = 0; i < _crownViewButtons.Length; i++)
+        {
+            Button button = _crownViewButtons[i];
+            bool selected = i == _crownSelectedView;
+            bool focused = button.HasFocus();
+            Color bg = selected ? Hex("0a4454") : Hex("21152f");
+            Color border = focused ? Hex("ff2d7a") : selected ? Hex("35e7f2") : Hex("6e5d89");
+            StyleBoxFlat style = MakeButtonStyle(bg, border, Hex("080612"));
+            style.SetBorderWidthAll(focused ? 3 : selected ? 4 : 2);
+            button.AddThemeStyleboxOverride("normal", style);
+            button.AddThemeStyleboxOverride("focus", style);
+            button.AddThemeStyleboxOverride("hover", MakeButtonStyle(selected ? Hex("116275") : Hex("342044"), focused ? Hex("ff2d7a") : Hex("fff0a8"), Hex("080612")));
+            Color text = selected ? Hex("dffcff") : Hex("f2efff");
+            button.AddThemeColorOverride("font_color", text);
+            button.AddThemeColorOverride("font_focus_color", text);
+        }
+    }
+
+    private void SetGarageSaveFeedback(bool saved)
+    {
+        if (_crownGarageStatusLabel == null) return;
+        _crownGarageStatusLabel.Text = saved ? "SAVED" : "SAVE FAILED";
+        _crownGarageStatusLabel.AddThemeColorOverride("font_color", saved ? Hex("35e7f2") : Hex("ff2d7a"));
     }
 
     private void ToggleCrownRoofSign()
@@ -1068,20 +1247,15 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crownRoofSignVisible = !_crownRoofSignVisible;
         _kart.SetCrownRoofSign(_crownRoofSignVisible);
         RefreshCrownCustomizationLabels();
-        SaveSettings();
+        SetGarageSaveFeedback(SaveSettings());
         AudioManager.Instance?.PlayUiHover();
     }
 
     private void RefreshCrownCustomizationLabels()
     {
-        if (_crownPaintButton != null && Kart.CrownPaintNames != null && Kart.CrownPaintNames.Length > 0)
-        {
+        if (Kart.CrownPaintNames?.Length > 0)
             _crownPaintIndex = Mathf.PosMod(_crownPaintIndex, Kart.CrownPaintNames.Length);
-            _crownPaintButton.Text = $"PAINT: {Kart.CrownPaintNames[_crownPaintIndex]}";
-        }
-
-        if (_crownRoofSignButton != null)
-            _crownRoofSignButton.Text = $"ROOF SIGN: {(_crownRoofSignVisible ? "ON" : "OFF")}";
+        RefreshCrownGarage();
     }
 
     /// <summary>
@@ -1656,6 +1830,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         _settingsScreen.Visible = screen == ShellScreen.Settings;
         _creditsScreen.Visible = screen == ShellScreen.Credits;
         _resultsScreen.Visible = screen == ShellScreen.Results;
+        _crownGarageScreen.Visible = screen == ShellScreen.CrownGarage;
+        if (_scanlineOverlay != null)
+            _scanlineOverlay.Visible = _scanlinesEnabled && screen != ShellScreen.CrownGarage;
         _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits;
 
         bool gameplayAudio = screen == ShellScreen.Gameplay ||
@@ -1694,6 +1871,11 @@ public partial class RetroNeonCabShell : CanvasLayer
             FocusFirstButton(_creditsScreen);
         else if (screen == ShellScreen.Results)
             FocusFirstButton(_resultsScreen);
+        else if (screen == ShellScreen.CrownGarage)
+        {
+            RefreshCrownGarage();
+            _crownSwatchButtons[_crownPaintIndex].GrabFocus();
+        }
     }
 
     private void UpdateGameplayStats(float speedMetersPerSecond)
@@ -2849,7 +3031,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _bindingStatusLabel.AddThemeColorOverride("font_color", color);
     }
 
-    private void SaveSettings()
+    private bool SaveSettings()
     {
         var config = new ConfigFile();
         // Merge rather than overwrite so the input bindings section survives a settings save.
@@ -2869,6 +3051,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         Error error = config.Save(ResolvedSettingsPath);
         if (error != Error.Ok)
             GD.PushWarning($"RetroNeonCabShell: could not save settings to {SettingsPath} ({error}).");
+        return error == Error.Ok;
     }
 
     public void SaveAndApplySettings()
