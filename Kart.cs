@@ -64,6 +64,7 @@ public partial class Kart : RigidBody3D
     /// their lamps and skid audio from this instead of the local player's keyboard.
     /// </summary>
     public bool BrakeInputActive { get; private set; }
+    public float VisualSteeringInput => !UseLocalInput && IsConnectedClient() ? float.NaN : _steeringInput;
 
     [ExportGroup("Driving")]
     [Export] public float Acceleration = 22.88f;
@@ -121,6 +122,8 @@ public partial class Kart : RigidBody3D
     private Node3D _visualContainer;
     private Node _vehicleOptionVisual;
     private CrownVictoriaVisual _crownVisual;
+    private Vector3 _approachVelocity;
+    private Vector3 _previousApproachVelocity;
     private bool _applyingNetworkAppearance;
 
     // Expose speed to the UI (converting m/s to km/h)
@@ -300,6 +303,13 @@ public partial class Kart : RigidBody3D
         }
 
         if (ShouldRunPhysics() == false) return;
+
+        // Jolt can report a swept collision one tick after stopping the car.
+        if (_crownVisual != null)
+        {
+            _previousApproachVelocity = _approachVelocity;
+            _approachVelocity = LinearVelocity;
+        }
 
         if (ControlsEnabled && !IsAI && (UseLocalInput || IsOffline()))
         {
@@ -630,7 +640,10 @@ public partial class Kart : RigidBody3D
 
     public void ResetForRun(Transform3D spawnTransform)
     {
-        _crownVisual?.ResetDamage();
+        RestoreCrown();
+        _previousApproachVelocity = _approachVelocity = Vector3.Zero;
+        _collisionCooldowns.Clear();
+        _brakeHeld = BrakeInputActive = false;
         GlobalTransform = spawnTransform;
         LinearVelocity = Vector3.Zero;
         AngularVelocity = Vector3.Zero;
@@ -745,7 +758,8 @@ public partial class Kart : RigidBody3D
             
             // Lateral body lean
             float lean = Mathf.DegToRad(-_steeringInput * VisualSteerLeanDegrees * speedRatio * Mathf.Lerp(0.45f, 1.0f, DriftAmount));
-            targetBasis = targetBasis.Rotated(targetBasis.Z.Normalized(), lean).Orthonormalized();
+            if (_crownVisual == null)
+                targetBasis = targetBasis.Rotated(targetBasis.Z.Normalized(), lean).Orthonormalized();
 
             // Dynamic suspension pitch: squat on acceleration, dive on braking
             float pitchAngle = 0.0f;
@@ -754,7 +768,7 @@ public partial class Kart : RigidBody3D
             else if (_forwardInput < -0.05f && planarVelocity.Length() > 1.0f)
                 pitchAngle = Mathf.DegToRad(Mathf.Clamp(3.2f * speedRatio, 0.0f, 3.6f));
 
-            if (Mathf.Abs(pitchAngle) > 0.0001f)
+            if (_crownVisual == null && Mathf.Abs(pitchAngle) > 0.0001f)
                 targetBasis = targetBasis.Rotated(targetBasis.X.Normalized(), pitchAngle).Orthonormalized();
 
             Basis currentBasis = _visualContainer.GlobalTransform.Basis.Orthonormalized();
@@ -889,6 +903,39 @@ public partial class Kart : RigidBody3D
         return Vector3.Zero;
     }
 
+    private (Vector3 Point, float Speed) ResolveImpact(Node body)
+    {
+        Vector3 otherVelocity = BodyVelocity(body);
+        Vector3 offset = body is Node3D other ? GlobalPosition - other.GlobalPosition : LinearVelocity;
+        Vector3 normal = offset.LengthSquared() > .001f ? offset.Normalized() : -LinearVelocity.Normalized();
+        Vector3 fallback = GlobalPosition - normal * .8f;
+        if (_crownVisual == null)
+            return (fallback, Mathf.Max(0, (LinearVelocity - otherVelocity).Dot(normal)));
+
+        // A wall's origin can be far from the impacted panel. Average its contact
+        // patch, so a square hit spans both lamps and a glancing hit takes one.
+        var state = PhysicsServer3D.BodyGetDirectState(GetRid());
+        Vector3 points = Vector3.Zero;
+        int hits = 0;
+        float closing = 0;
+        if (state != null)
+        {
+            for (int i = 0; i < state.GetContactCount(); i++)
+            {
+                if (state.GetContactColliderId(i) != body.GetInstanceId()) continue;
+                Vector3 n = state.GetContactLocalNormal(i);
+                points += state.GetContactLocalPosition(i);
+                hits++;
+                closing = Mathf.Max(closing, (otherVelocity - _approachVelocity).Dot(n));
+                closing = Mathf.Max(closing, (otherVelocity - _previousApproachVelocity).Dot(n));
+                closing = Mathf.Max(closing, state.GetContactImpulse(i).Length() / Mass);
+            }
+        }
+        if (hits > 0) return (points / hits, closing);
+        return (fallback, Mathf.Max(0, Mathf.Max((otherVelocity - _approachVelocity).Dot(normal),
+            (otherVelocity - _previousApproachVelocity).Dot(normal))));
+    }
+
     private void OnBodyCollision(Node body)
     {
         if (Multiplayer.HasMultiplayerPeer() && !Multiplayer.IsServer()) return;
@@ -925,6 +972,7 @@ public partial class Kart : RigidBody3D
             }
         }
 
+        var impact = ResolveImpact(body);
         // Endless Road: route impact through EndlessRoadMode and degrade to Burnout-style scoring elsewhere.
         if (EndlessRoadMode.Instance != null && EndlessRoadMode.Instance.State == EndlessRoadMode.RunState.Running)
         {
@@ -934,11 +982,7 @@ public partial class Kart : RigidBody3D
                 // Barrier hit at speed — still counts, but via severity path below.
             }
 
-            Vector3 otherVelocityER = BodyVelocity(body);
-            Vector3 otherPositionER = body is Node3D body3DER ? body3DER.GlobalPosition : GlobalPosition - LinearVelocity;
-            Vector3 normalER = GlobalPosition - otherPositionER;
-            normalER = normalER.LengthSquared() > 0.001f ? normalER.Normalized() : -LinearVelocity.Normalized();
-            float impactSpeedER = Mathf.Max(0.0f, (LinearVelocity - otherVelocityER).Dot(normalER));
+            float impactSpeedER = impact.Speed;
             if (impactSpeedER > 2.5f)
             {
                 ulong nowER = Time.GetTicksMsec();
@@ -959,17 +1003,13 @@ public partial class Kart : RigidBody3D
                 if (camER != null)
                     camER.AddTrauma(severityER == ImpactSeverity.Crash ? 0.85f : severityER == ImpactSeverity.Bump ? 0.45f : 0.18f);
                 EndlessRoadMode.Instance.ApplyImpact(severityER);
-                ApplyCrownImpact(GlobalPosition - normalER * 0.8f, impactSpeedER);
+                ApplyCrownImpact(impact.Point, impactSpeedER);
                 CancelDriftReward();
             }
             return;
         }
 
-        Vector3 otherVelocity = BodyVelocity(body);
-        Vector3 otherPosition = body is Node3D body3D ? body3D.GlobalPosition : GlobalPosition - LinearVelocity;
-        Vector3 normal = GlobalPosition - otherPosition;
-        normal = normal.LengthSquared() > 0.001f ? normal.Normalized() : -LinearVelocity.Normalized();
-        float impactSpeed = Mathf.Max(0.0f, (LinearVelocity - otherVelocity).Dot(normal));
+        float impactSpeed = impact.Speed;
         if (impactSpeed > 2.5f)
         {
             ulong now = Time.GetTicksMsec();
@@ -978,7 +1018,7 @@ public partial class Kart : RigidBody3D
                 return;
             _collisionCooldowns[key] = now;
             ImpactSeverity severity = impactSpeed >= 13.0f ? ImpactSeverity.Crash : impactSpeed >= 6.0f ? ImpactSeverity.Bump : ImpactSeverity.Glance;
-            ApplyCrownImpact(GlobalPosition - normal * 0.8f, impactSpeed);
+            ApplyCrownImpact(impact.Point, impactSpeed);
             if (now - _lastCollisionAudioMs >= 140)
             {
                 _lastCollisionAudioMs = now;
@@ -1040,7 +1080,9 @@ public partial class Kart : RigidBody3D
 
     public void SetVehicleOption(int option)
     {
-        VehicleOption = Mathf.PosMod(option, VehicleNames.Length);
+        option = Mathf.PosMod(option, VehicleNames.Length);
+        if (VehicleOption == option && _vehicleOptionVisual != null) return;
+        VehicleOption = option;
         ApplyVehicleStats();
         if (IsNodeReady())
             ApplyVehicleVisual();
@@ -1096,15 +1138,27 @@ public partial class Kart : RigidBody3D
         if (_crownVisual == null || impactSpeed < 2.5f)
             return;
         _crownVisual.ApplyImpact(worldPoint, impactSpeed);
-        if (Multiplayer.HasMultiplayerPeer() && Multiplayer.IsServer())
-            Rpc(nameof(ApplyCrownImpactRpc), worldPoint, impactSpeed);
+        // A remote kart may be several frames behind the server position.
+        if (!IsOffline() && Multiplayer.IsServer())
+            Rpc(nameof(ApplyCrownImpactRpc), ToLocal(worldPoint), impactSpeed);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void ApplyCrownImpactRpc(Vector3 worldPoint, float impactSpeed)
+    private void ApplyCrownImpactRpc(Vector3 contact, float impactSpeed)
     {
-        _crownVisual?.ApplyImpact(worldPoint, impactSpeed);
+        _crownVisual?.ApplyImpact(ToGlobal(contact), impactSpeed);
     }
+
+    public void RestoreCrown()
+    {
+        if (_crownVisual == null) return;
+        _crownVisual.ResetDamage();
+        if (!IsOffline() && Multiplayer.IsServer())
+            Rpc(nameof(RestoreCrownRpc));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void RestoreCrownRpc() => _crownVisual?.ResetDamage();
 
     public string GetVehicleName() => VehicleName;
     public int GetVehicleOptionCount() => VehicleOptionCount;
@@ -1114,6 +1168,9 @@ public partial class Kart : RigidBody3D
         if (_visualContainer == null)
             return;
 
+        // Allow a four-point wall contact alongside the ground manifold.
+        MaxContactsReported = VehicleOption == 5 ? 12 : 4;
+        _previousApproachVelocity = _approachVelocity = LinearVelocity;
         Node3D defaultCab = _visualContainer.GetNodeOrNull<Node3D>("NeonCabVisual");
         if (defaultCab != null)
             defaultCab.Visible = VehicleOption == 0;
@@ -1148,6 +1205,8 @@ public partial class Kart : RigidBody3D
         {
             if (VehicleOption == 5)
             {
+                // Tire contact is at model Y=0. The chassis bottom is 0.18 - 0.78/2.
+                optionMesh.Position = Vector3.Down * 0.21f;
                 _crownVisual = new CrownVictoriaVisual { Name = "CrownVictoriaRuntime" };
                 optionMesh.AddChild(_crownVisual);
                 _crownVisual.Bind(this, optionMesh, CrownPaintIndex, CrownRoofSignVisible);

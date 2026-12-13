@@ -209,7 +209,8 @@ public partial class DrivingVfx : Node3D
             _lastCrownVictoria = crownVictoria;
             foreach (MeshInstance3D lamp in _headLamps) lamp.Visible = !crownVictoria;
             foreach (MeshInstance3D lamp in _brakeLamps) lamp.Visible = !crownVictoria;
-            _headlightSpot.Position = crownVictoria ? new Vector3(0, 0.38f, 1.21f) : new Vector3(0, 0.42f, 1.40f);
+            _headlightSpot.Position = crownVictoria ? new Vector3(0, 0.165f, 1.32f) : new Vector3(0, 0.42f, 1.40f);
+            _headlightSpot.RotationDegrees = new Vector3(-8f, crownVictoria ? 180f : 0f, 0f);
             _underglow.Visible = !crownVictoria && !_kart.IsAI;
         }
 
@@ -222,7 +223,11 @@ public partial class DrivingVfx : Node3D
         float intensity = Mathf.Clamp((speed - 7.0f) / 14.0f, 0.0f, 1.0f) * Mathf.Lerp(0.25f, 1.0f, drift);
         for (int i = 0; i < _streaks.Length; i++)
         {
-            _streaks[i].Visible = intensity > 0.04f;
+            _streaks[i].Visible = intensity > 0.04f && (!crownVictoria || i >= 2);
+            if (i >= 2)
+                _streaks[i].Position = crownVictoria
+                    ? new Vector3(i == 2 ? -.425f : .425f, -.185f, -.69f - intensity * 2.1f)
+                    : new Vector3(i == 2 ? -.48f : .48f, .06f, -.27f);
             _streaks[i].Scale = new Vector3(1, 1, Mathf.Lerp(0.35f, 4.2f, intensity));
             Color c = drift > 0.45f
                 ? new Color(1.0f, 0.08f, 0.52f, intensity * 0.78f)
@@ -233,7 +238,7 @@ public partial class DrivingVfx : Node3D
 
         // Exhaust flame
         float flame = Mathf.Clamp(speed / 28.0f, 0.0f, 1.0f);
-        _exhaust.Visible = flame > 0.08f;
+        _exhaust.Visible = !crownVictoria && flame > 0.08f;
         _exhaust.Scale = new Vector3(
             0.7f + flame * 0.55f,
             0.8f + Mathf.Sin((float)Time.GetTicksMsec() * 0.02f) * 0.16f,
@@ -273,7 +278,7 @@ public partial class DrivingVfx : Node3D
                 float jitterY = Mathf.Abs(Mathf.Cos(_sparkTimer * 1.3f + i)) * 0.14f;
                 float jitterZ = -0.85f - Mathf.Abs(Mathf.Sin(_sparkTimer * 0.9f + i)) * 0.45f;
                 float baseWheelX = (i % 2 == 0 ? -0.48f : 0.48f);
-                _driftSparks[i].Position = new Vector3(baseWheelX + jitterX, 0.05f + jitterY, jitterZ);
+                _driftSparks[i].Position = new Vector3(baseWheelX + jitterX, (crownVictoria ? -.19f : .05f) + jitterY, jitterZ);
                 _driftSparkMaterials[i].AlbedoColor = new Color(sparkColor.R, sparkColor.G, sparkColor.B, 0.85f);
                 _driftSparkMaterials[i].Emission = sparkColor * 2.5f;
             }
