@@ -7,16 +7,15 @@ using Godot;
 public partial class CameraRainVfx : MultiMeshInstance3D
 {
     [Export] public int DropCount = 104;
-    private Vector3[] _drops = System.Array.Empty<Vector3>();
+    private float[] _transforms;
     private readonly RandomNumberGenerator _rng = new();
     private Kart _kart;
-    private float _speed;
 
     public override void _Ready()
     {
         PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         DropCount = Mathf.Max(1, DropCount);
-        _drops = new Vector3[DropCount];
+        _transforms = new float[DropCount * 12];
         _kart = GetNodeOrNull<Kart>("../../Kart");
         var material = new StandardMaterial3D
         {
@@ -41,9 +40,10 @@ public partial class CameraRainVfx : MultiMeshInstance3D
         _rng.Seed = 8088;
         for (int index = 0; index < DropCount; index++)
         {
-            _drops[index] = NewDrop(_rng, true);
-            SetDropTransform(index);
+            SetDrop(index * 12, NewDrop(_rng, true));
+            _transforms[index * 12 + 5] = 0.75f;
         }
+        Multimesh.Buffer = _transforms;
     }
 
     public override void _ExitTree()
@@ -55,17 +55,21 @@ public partial class CameraRainVfx : MultiMeshInstance3D
     public override void _Process(double delta)
     {
         using var perf = PerfProbe.Measure(PerfHotspot.CameraRainProcess);
-        if (Multimesh == null) return;
-        _speed = _kart != null && GodotObject.IsInstanceValid(_kart) ? _kart.LinearVelocity.Length() : 0.0f;
-        float fallSpeed = 13.0f + _speed * 1.18f;
-        for (int index = 0; index < DropCount; index++)
+        MultiMesh mesh = Multimesh;
+        if (mesh == null) return;
+        float speed = _kart != null && GodotObject.IsInstanceValid(_kart) ? _kart.LinearVelocity.Length() : 0.0f;
+        float fall = (13.0f + speed * 1.18f) * (float)delta;
+        float advance = speed * 0.14f * (float)delta;
+        float stretch = 0.75f + Mathf.Clamp(speed / 28.0f, 0.0f, 1.0f) * 2.0f;
+        for (int i = 0; i < _transforms.Length; i += 12)
         {
-            _drops[index].Y -= fallSpeed * (float)delta;
-            _drops[index].Z += _speed * 0.14f * (float)delta;
-            if (_drops[index].Y < -10.0f || _drops[index].Z > -1.1f)
-                _drops[index] = NewDrop(_rng, false);
-            SetDropTransform(index);
+            _transforms[i + 5] = stretch;
+            _transforms[i + 7] -= fall;
+            _transforms[i + 11] += advance;
+            if (_transforms[i + 7] < -10.0f || _transforms[i + 11] > -1.1f)
+                SetDrop(i, NewDrop(_rng, false));
         }
+        mesh.Buffer = _transforms;
     }
 
     private Vector3 NewDrop(RandomNumberGenerator rng, bool scattered)
@@ -74,9 +78,13 @@ public partial class CameraRainVfx : MultiMeshInstance3D
         return new Vector3(rng.RandfRange(-17.0f, 17.0f), rng.RandfRange(-7.0f, 11.0f), z);
     }
 
-    private void SetDropTransform(int index)
+    // MultiMesh stores a 3x4 row-major matrix per drop. Keep the simulation
+    // in its translation column so the entire rain field uploads in one call.
+    private void SetDrop(int i, Vector3 position)
     {
-        float stretch = 0.75f + Mathf.Clamp(_speed / 28.0f, 0.0f, 1.0f) * 2.0f;
-        Multimesh.SetInstanceTransform(index, new Transform3D(Basis.FromScale(new Vector3(1.0f, stretch, 1.0f)), _drops[index]));
+        _transforms[i] = _transforms[i + 10] = 1.0f;
+        _transforms[i + 3] = position.X;
+        _transforms[i + 7] = position.Y;
+        _transforms[i + 11] = position.Z;
     }
 }

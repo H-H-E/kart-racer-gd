@@ -5,7 +5,6 @@ public partial class EndlessRoadSettings : Resource
     [Export] public int RunSeed = -1;
     [Export] public float OpeningSpeed = 24.0f;
     [Export] public float MaxSpeed = 44.0f;
-    [Export] public float SpeedRampPerSecond = 0.08f;
     [Export] public float LaneWidth = 3.2f;
     [Export] public int LaneCount = 5;
     [Export] public float ChunkLength = 80.0f;

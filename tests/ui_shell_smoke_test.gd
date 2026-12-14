@@ -21,6 +21,9 @@ func _run() -> void:
 		return
 
 	_scene_root = packed_scene.instantiate()
+	var probe := preload("res://tests/harness/HarnessProbe.cs").new()
+	probe.call("ConfigureScene", _scene_root, 1337, "res://artifacts/harness/ui-%d" % OS.get_process_id())
+	probe.free()
 	get_root().add_child(_scene_root)
 	await process_frame
 	await process_frame
@@ -63,12 +66,37 @@ func _run() -> void:
 	var postprocess: MeshInstance3D = _scene_root.get_node_or_null("Camera3D/MeshInstance3D")
 	var material := postprocess.material_override as ShaderMaterial
 	_expect(material != null and int(material.get_shader_parameter("pixel_size")) == 8, "pixelation button path updates shader uniform")
+	if DisplayServer.get_name() != "headless":
+		var world := shell.find_child("PixelWorld", true, false) as SubViewport
+		for factor in [1, 2, 3, 4, 8]:
+			shell.call("SetPixelation", factor)
+			await process_frame
+			var grid: bool = factor > 1
+			_expect(root.disable_3d == grid and postprocess.visible == (factor > 1), "world rendering switches at %dx" % factor)
+			_expect(world != null and (world.render_target_update_mode == SubViewport.UPDATE_ALWAYS) == grid, "only one world viewport renders")
+			_expect(int(material.get_shader_parameter("grid_scale")) == (3 if factor == 3 else (2 if grid else 1)), "pixel size accounts for world resolution")
+		_expect(world != null and world.size == (root.size + Vector2i.ONE) / 2, "world grid follows display pixels")
+		for index in 4:
+			var button := shell.find_child("Look" + ["CLASSIC","NEON","ARCADE","CLEAR"][index], true, false) as Button
+			button.pressed.emit()
+			await process_frame
+			_expect(material.get_shader_parameter("treatment") == index and material.get_shader_parameter("pixel_size") == [2,2,3,1][index], "display preset %d applies" % index)
 
 	shell.call("CloseSettings")
 	_expect(pause.visible and not settings.visible and paused, "closing pause settings returns to pause")
 
 	shell.call("ResumeRun")
 	_expect(gameplay.visible and not pause.visible and not paused, "ResumeRun returns to gameplay")
+
+	var reward := _find_control(shell, "FloatingCashLabel") as Label
+	shell.call("TriggerFloatingCash", "TAKEDOWN! +BOOST", Color.ORANGE)
+	await create_timer(1.3).timeout
+	_expect(reward.visible and reward.modulate.a > 0.0 and reward.modulate.a < 1.0, "score popup fades after the rise")
+	shell.call("TriggerFloatingCash", "RIVAL WRECKED!", Color.GOLD)
+	await create_timer(0.5).timeout
+	_expect(reward.visible and reward.modulate.a == 1.0 and reward.text == "RIVAL WRECKED!", "a newer reward survives the old expiry")
+	await create_timer(1.2).timeout
+	_expect(not reward.visible, "reward ends after its own animation")
 
 	shell.call("ExitToMainMenu")
 	_expect(main_menu.visible and not gameplay.visible and paused, "ExitToMainMenu restores main menu")
@@ -142,11 +170,7 @@ func _cleanup() -> void:
 	if current_scene == scene_to_free:
 		current_scene = null
 	scene_to_free.queue_free()
-	# Audio playbacks are released by the audio server over several frames after the streams are
-	# stopped and nulled. A short settle lets the runner see them as leaked resources, so wait
-	# long enough for teardown to finish before quitting.
-	for _index in 20:
-		await process_frame
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
 	if probe != null:
 		probe.call("CollectManagedResources")
 		probe.free()

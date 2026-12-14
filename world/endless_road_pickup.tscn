@@ -1,0 +1,39 @@
+[gd_scene load_steps=4 format=3]
+
+[sub_resource type="BoxShape3D" id="PickupShape"]
+size = Vector3(1.6, 1.6, 1.6)
+
+[sub_resource type="BoxMesh" id="PickupMesh"]
+size = Vector3(1, 1, 1)
+
+[sub_resource type="TorusMesh" id="PickupRing"]
+inner_radius = 0.72
+outer_radius = 0.95
+rings = 16
+ring_segments = 5
+
+[node name="RoadPickup" type="Area3D"]
+collision_layer = 0
+collision_mask = 1
+monitorable = false
+
+[node name="CollisionShape" type="CollisionShape3D" parent="."]
+shape = SubResource("PickupShape")
+
+[node name="Visual" type="Node3D" parent="."]
+
+[node name="PickupMesh" type="MeshInstance3D" parent="Visual"]
+position = Vector3(0, 0.7, 0)
+rotation = Vector3(0.48, 0, 0.48)
+cast_shadow = 0
+mesh = SubResource("PickupMesh")
+
+[node name="PickupRing" type="MeshInstance3D" parent="Visual"]
+cast_shadow = 0
+mesh = SubResource("PickupRing")
+
+[node name="PickupLabel" type="Label3D" parent="Visual"]
+position = Vector3(0, 1.9, 0)
+billboard = 1
+no_depth_test = true
+font_size = 18

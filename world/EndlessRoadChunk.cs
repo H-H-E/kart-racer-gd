@@ -17,6 +17,12 @@ public partial class EndlessRoadChunk : Node3D
     private RandomNumberGenerator _rng;
     private StaticBody3D _roadBody;
     private bool _generated;
+    private int _roadChildCount;
+    private ChunkGeometry _builtGeometry;
+    private int _reflectorPhase;
+    private readonly List<EndlessRoadTraffic> _recycledTraffic = new();
+    private readonly List<EndlessRoadPickup> _pickups = new(2);
+    private int _trafficPlaced;
 
     private float ChunkLength => _settings?.ChunkLength ?? 80.0f;
 
@@ -29,17 +35,33 @@ public partial class EndlessRoadChunk : Node3D
     public void Initialize(EndlessRoadSettings settings, int runSeed)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        RoadWidth = _settings.LaneCount * _settings.LaneWidth;
+        int phase = Mathf.PosMod(ChunkIndex, 2);
+        // The normal eight-chunk ring always recycles onto the same parity.
+        // Keep the road, collision shapes and instance buffers in that case.
+        bool reuse = _generated && _builtGeometry == SharedGeometry && phase == _reflectorPhase;
         if (_generated)
-            ClearGeneratedNodes();
+            ClearGeneratedNodes(reuse ? _roadChildCount : 0);
 
         // Derive a per-chunk RNG so layout is deterministic for a given (runSeed, ChunkIndex)
         // no matter when the chunk is streamed in. The cast keeps negative seeds usable.
         var chunkRng = new RandomNumberGenerator();
         chunkRng.Seed = (ulong)(uint)runSeed * 2654435761UL + (ulong)(uint)ChunkIndex * 7919UL;
         _rng = chunkRng;
-        RoadWidth = _settings.LaneCount * _settings.LaneWidth;
-        GenerateRoadMesh();
+        if (!reuse)
+        {
+            _builtGeometry = SharedGeometry;
+            _reflectorPhase = phase;
+            GenerateRoadMesh();
+            _roadChildCount = GetChildCount();
+        }
+        _trafficPlaced = 0;
         PopulateChunk();
+        SetProcess(_pickups.Count > 0);
+        // Retain no detached bodies between stream boundaries.
+        foreach (var unused in _recycledTraffic)
+            unused.Free();
+        _recycledTraffic.Clear();
         _generated = true;
     }
 
@@ -47,12 +69,25 @@ public partial class EndlessRoadChunk : Node3D
     /// Clears only generated children so the streamer can reuse a detached chunk without
     /// allocating a new road tree at every stream boundary.
     /// </summary>
-    private void ClearGeneratedNodes()
+    private void ClearGeneratedNodes(int keep = 0)
     {
-        foreach (Node child in GetChildren())
-            child.Free();
-
-        _roadBody = null;
+        _pickups.Clear();
+        for (int i = GetChildCount() - 1; i >= keep; --i)
+        {
+            Node child = GetChild(i);
+            if (keep > 0 && !IsInsideTree() && child is EndlessRoadTraffic car && !car.IsQueuedForDeletion())
+            {
+                RemoveChild(car);
+                _recycledTraffic.Add(car);
+            }
+            else
+                child.Free();
+        }
+        if (keep == 0)
+        {
+            _roadBody = null;
+            _builtGeometry = null;
+        }
     }
 
     public void ReleaseGeneratedContent()
@@ -61,13 +96,18 @@ public partial class EndlessRoadChunk : Node3D
             return;
 
         ClearGeneratedNodes();
+        SetProcess(false);
         _generated = false;
     }
 
     public static void ReleaseSharedGeometry()
     {
         _sharedGeometry = null;
+        _fleet = null;
     }
+
+    private static HighwayFleet _fleet;
+    internal static HighwayFleet Fleet => _fleet ??= new HighwayFleet();
 
     /// <summary>
     /// Chunk meshes, shapes, and materials are identical for a given road size, so they are
@@ -85,12 +125,14 @@ public partial class EndlessRoadChunk : Node3D
         public BoxMesh ShoulderMesh;
         public BoxMesh BarrierMesh;
         public BoxShape3D BarrierShape;
-        public StandardMaterial3D RoadMaterial;
+        public ShaderMaterial RoadMaterial;
         public StandardMaterial3D LaneMarkerMaterial;
         public StandardMaterial3D ShoulderMaterial;
-        public StandardMaterial3D BarrierMaterial;
+        public ShaderMaterial BarrierMaterial;
         public StandardMaterial3D RoadsidePostMaterial;
         public StandardMaterial3D RoadsideReflectorMaterial;
+        public PackedScene PickupScene;
+        public StandardMaterial3D[] PickupMaterials;
     }
 
     private static ChunkGeometry _sharedGeometry;
@@ -126,11 +168,16 @@ public partial class EndlessRoadChunk : Node3D
                 ShoulderMesh = new BoxMesh { Size = new Vector3(shoulderWidth, 0.05f, chunkLength) },
                 BarrierMesh = new BoxMesh { Size = new Vector3(barrierWidth, barrierHeight, chunkLength) },
                 BarrierShape = new BoxShape3D { Size = new Vector3(barrierWidth, barrierHeight, chunkLength) },
-                RoadMaterial = new StandardMaterial3D
+                PickupScene = GD.Load<PackedScene>("res://world/endless_road_pickup.tscn"),
+                PickupMaterials = new[]
                 {
-                    AlbedoColor = new Color(0.035f, 0.04f, 0.08f),
-                    Roughness = 0.92f,
-                    Metallic = 0.05f
+                    EndlessRoadPickup.CreateMaterial(EndlessRoadPickup.PickupKind.Boost),
+                    EndlessRoadPickup.CreateMaterial(EndlessRoadPickup.PickupKind.Repair),
+                    EndlessRoadPickup.CreateMaterial(EndlessRoadPickup.PickupKind.Score)
+                },
+                RoadMaterial = new ShaderMaterial
+                {
+                    Shader = GD.Load<Shader>("res://assets/shader/expressway.gdshader")
                 },
                 LaneMarkerMaterial = new StandardMaterial3D
                 {
@@ -145,11 +192,9 @@ public partial class EndlessRoadChunk : Node3D
                     Roughness = 0.9f,
                     Metallic = 0.05f
                 },
-                BarrierMaterial = new StandardMaterial3D
+                BarrierMaterial = new ShaderMaterial
                 {
-                    AlbedoColor = new Color(0.85f, 0.08f, 0.2f),
-                    Roughness = 0.75f,
-                    Metallic = 0.1f
+                    Shader = GD.Load<Shader>("res://assets/shader/highway_rail.gdshader")
                 },
                 RoadsidePostMaterial = new StandardMaterial3D
                 {
@@ -169,6 +214,7 @@ public partial class EndlessRoadChunk : Node3D
                 }
             };
 
+            geometry.RoadMaterial.SetShaderParameter("half_width", roadWidth * 0.5f);
             _sharedGeometry = geometry;
             return geometry;
         }
@@ -184,7 +230,7 @@ public partial class EndlessRoadChunk : Node3D
         });
         AddChild(_roadBody);
 
-        var roadMesh = new MeshInstance3D { Name = "RoadMesh" };
+        var roadMesh = new MeshInstance3D { Name = "RoadMesh", CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
         roadMesh.Mesh = geometry.RoadMesh;
         roadMesh.Position = new Vector3(0.0f, -0.025f, _settings.ChunkLength * 0.5f);
         roadMesh.MaterialOverride = geometry.RoadMaterial;
@@ -221,13 +267,13 @@ public partial class EndlessRoadChunk : Node3D
         float shoulderWidth = 1.25f;
         float shoulderY = 0.01f;
 
-        var leftShoulder = new MeshInstance3D { Name = "LeftShoulder" };
+        var leftShoulder = new MeshInstance3D { Name = "LeftShoulder", CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
         leftShoulder.Mesh = geometry.ShoulderMesh;
         leftShoulder.Position = new Vector3(-RoadWidth * 0.5f - shoulderWidth * 0.5f, shoulderY, _settings.ChunkLength * 0.5f);
         leftShoulder.MaterialOverride = geometry.ShoulderMaterial;
         AddChild(leftShoulder);
 
-        var rightShoulder = new MeshInstance3D { Name = "RightShoulder" };
+        var rightShoulder = new MeshInstance3D { Name = "RightShoulder", CastShadow = GeometryInstance3D.ShadowCastingSetting.Off };
         rightShoulder.Mesh = geometry.ShoulderMesh;
         rightShoulder.Position = new Vector3(RoadWidth * 0.5f + shoulderWidth * 0.5f, shoulderY, _settings.ChunkLength * 0.5f);
         rightShoulder.MaterialOverride = geometry.ShoulderMaterial;
@@ -407,7 +453,6 @@ public partial class EndlessRoadChunk : Node3D
             _settings.StartingTrafficPerChunk,
             _settings.MaxTrafficPerChunk,
             Difficulty));
-        int trafficPlaced = CountTraffic();
 
         // Lanes beside a hazard stay out of the density pass so the way around it stays readable;
         // they can still take a pickup.
@@ -418,14 +463,13 @@ public partial class EndlessRoadChunk : Node3D
                 trafficLanes.Add(freeLanes[l]);
         }
 
-        while (trafficPlaced < targetTraffic && trafficLanes.Count >= 2)
+        while (_trafficPlaced < targetTraffic && trafficLanes.Count >= 2)
         {
             int pick = _rng.RandiRange(0, trafficLanes.Count - 1);
             int extra = trafficLanes[pick];
             trafficLanes.RemoveAt(pick);
             occupied.Add(extra);
             SpawnTraffic(extra, (float)_rng.RandfRange(0.18f, 0.75f), EndlessRoadTraffic.TrafficKind.Civilian);
-            trafficPlaced++;
         }
 
         // Occasional score pickup in a free lane.
@@ -448,16 +492,16 @@ public partial class EndlessRoadChunk : Node3D
         return hazardLanes.Contains(lane) || hazardLanes.Contains(lane - 1) || hazardLanes.Contains(lane + 1);
     }
 
-    private int CountTraffic()
+    private EndlessRoadTraffic TakeTraffic(EndlessRoadTraffic.TrafficKind kind)
     {
-        int count = 0;
-        foreach (Node child in GetChildren())
+        for (int i = _recycledTraffic.Count - 1; i >= 0; i--)
         {
-            if (child is EndlessRoadTraffic)
-                count++;
+            var car = _recycledTraffic[i];
+            if (car.Kind != kind) continue;
+            _recycledTraffic.RemoveAt(i);
+            return car;
         }
-
-        return count;
+        return new EndlessRoadTraffic();
     }
 
     private float LaneToX(int lane) => -RoadWidth * 0.5f + lane * _settings.LaneWidth + _settings.LaneWidth * 0.5f;
@@ -465,7 +509,8 @@ public partial class EndlessRoadChunk : Node3D
     private void SpawnTraffic(int lane, float tAlong, EndlessRoadTraffic.TrafficKind kind)
     {
         float z = tAlong * _settings.ChunkLength;
-        var node = new EndlessRoadTraffic();
+        var node = TakeTraffic(kind);
+        _trafficPlaced++;
         float speed = kind == EndlessRoadTraffic.TrafficKind.Civilian ? (float)_rng.RandfRange(9.0f, 16.0f) : 0.0f;
         Color color = kind switch
         {
@@ -486,17 +531,28 @@ public partial class EndlessRoadChunk : Node3D
         node.Position = new Vector3(LaneToX(lane), 0.45f, z);
     }
 
+    public override void _Process(double delta)
+    {
+        for (int i = _pickups.Count - 1; i >= 0; --i)
+        {
+            if (!_pickups[i].Animate((float)delta))
+                _pickups.RemoveAt(i);
+        }
+        if (_pickups.Count == 0)
+            SetProcess(false);
+    }
+
     private void SpawnPickup(int lane, float tAlong, EndlessRoadPickup.PickupKind kind)
     {
         float z = tAlong * _settings.ChunkLength;
-        var node = new EndlessRoadPickup();
-        node.Configure(kind, kind == EndlessRoadPickup.PickupKind.Score ? 300 : 250);
-        AddChild(node);
-        node.Position = new Vector3(LaneToX(lane), 0.35f, z);
+        var pickup = new EndlessRoadPickup(_builtGeometry.PickupScene, _builtGeometry.PickupMaterials[(int)kind], kind);
+        pickup.Place(this, new Vector3(LaneToX(lane), 0.35f, z));
+        _pickups.Add(pickup);
     }
 
     private void SpawnHazard(int lane, float tAlong, EndlessRoadHazard.HazardKind kind)
     {
+        using var perf = PerfProbe.Measure(PerfHotspot.EndlessHazardSpawn);
         float z = tAlong * _settings.ChunkLength;
         var node = new EndlessRoadHazard();
         node.Configure(kind);

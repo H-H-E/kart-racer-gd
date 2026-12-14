@@ -19,7 +19,6 @@ public partial class EndlessRoadStreamer : Node3D
     private readonly List<EndlessRoadChunk> _chunkPool = new();
     private readonly Dictionary<int, EndlessRoadChunk> _chunksByIndex = new();
     private int _firstIndex;
-    private float _playerZ;
     private bool _initialized;
     private int _runSeed = 1;
 
@@ -65,7 +64,6 @@ public partial class EndlessRoadStreamer : Node3D
             Settings.RunSeed = seed;
 
         _firstIndex = 0;
-        _playerZ = 0.0f;
 
         for (int i = _firstIndex; i < Settings.ActiveChunksAhead; i++)
             AddChunk(i);
@@ -79,7 +77,6 @@ public partial class EndlessRoadStreamer : Node3D
         if (!_initialized || Settings == null)
             return;
 
-        _playerZ = playerZ;
         int lastIndex = _firstIndex + _activeChunks.Count - 1;
         int firstDesired = FloorChunkIndex(playerZ) - Settings.ActiveChunksBehind;
         int lastDesired = firstDesired + Settings.ActiveChunksAhead + Settings.ActiveChunksBehind;
@@ -137,7 +134,6 @@ public partial class EndlessRoadStreamer : Node3D
         _chunkPool.Clear();
         _chunksByIndex.Clear();
         _firstIndex = 0;
-        _playerZ = 0.0f;
         EndlessRoadChunk.ReleaseSharedGeometry();
     }
 
@@ -189,6 +185,8 @@ public partial class EndlessRoadStreamer : Node3D
         else
             AddChild(chunk);
 
+        // The entire recycled subtree teleported from behind the camera.
+        chunk.ResetPhysicsInterpolation();
         _activeChunks.Add(chunk);
         _chunksByIndex[index] = chunk;
     }

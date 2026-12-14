@@ -25,10 +25,12 @@ public partial class KartAIController : Node
             Text = "RIVAL",
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             NoDepthTest = true,
-            FontSize = 28,
-            Modulate = _kart.OwnerPeerId % 2 == 0 ? new Color(1.0f, 0.08f, 0.52f) : new Color(1.0f, 0.75f, 0.16f),
-            OutlineModulate = Colors.Black,
-            Position = new Vector3(0.0f, 2.8f, 0.0f)
+            Font = GD.Load<Font>("res://assets/fonts/PressStart2P-Regular.ttf"),
+            FontSize = 36,
+            OutlineSize = 16,
+            Modulate = _kart.OwnerPeerId % 2 == 0 ? new Color("9bfaff") : new Color("ffd5d2"),
+            OutlineModulate = new Color("091129"),
+            Position = new Vector3(0.0f, 2.12f, 0.0f)
         };
         CallDeferred(nameof(AttachRivalLabel));
     }
@@ -113,8 +115,7 @@ public partial class KartAIController : Node
         if (TrackBuilder.Instance != null &&
             (_routeRefreshTimer <= 0.0f || _lastObjective.DistanceSquaredTo(targetPos) > 1.0f || _routeIndex >= _route.Count))
         {
-            _route.Clear();
-            _route.AddRange(TrackBuilder.Instance.BuildStreetRoute(currentPos, targetPos));
+            TrackBuilder.Instance.FillStreetRoute(currentPos, targetPos, _route);
             _routeIndex = 0;
             _lastObjective = targetPos;
             _routeRefreshTimer = 1.5f;

@@ -134,16 +134,12 @@ func _cleanup(scene_root: Node, mode: Node) -> void:
 		probe.call("ReleaseAudioManagerResources")
 	var audio_manager := get_root().get_node_or_null("AudioManager") as Node
 	if audio_manager != null:
-		audio_manager.free()
+		audio_manager.queue_free()
 	var scene_to_free := scene_root
 	if current_scene == scene_to_free:
 		current_scene = null
 	scene_to_free.queue_free()
-	# Audio playbacks are released by the audio server over several frames after the streams are
-	# stopped and nulled. A short settle lets the runner see them as leaked resources, so wait
-	# long enough for teardown to finish before quitting.
-	for _index in 20:
-		await process_frame
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
 	if probe != null:
 		probe.call("CollectManagedResources")
 		probe.free()

@@ -8,6 +8,7 @@ using System;
 /// </summary>
 public partial class GameUI : CanvasLayer
 {
+    private static readonly StringName CancelAction = "ui_cancel";
     [Export] public NodePath TargetKartPath;
 
     private Kart _targetKart;
@@ -105,7 +106,7 @@ public partial class GameUI : CanvasLayer
         }
 
         // Pause/unpause input (ui_cancel covers ESC + pad start/back).
-        if (Input.IsActionJustPressed("ui_cancel"))
+        if (Input.IsActionJustPressed(CancelAction))
         {
             TogglePause();
         }

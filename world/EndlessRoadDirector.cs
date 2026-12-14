@@ -11,7 +11,6 @@ public partial class EndlessRoadDirector : Node
     private EndlessRoadStreamer _streamer;
     private EndlessRoadScoreSystem _score;
     private EndlessRoadRivalDirector _rivals;
-    private Kart _kart;
 
     public static void EnsureInTree(Node owner)
     {
@@ -33,9 +32,10 @@ public partial class EndlessRoadDirector : Node
         if (Instance == this) Instance = null;
     }
 
-    public void Activate(Kart kart, bool resetRoad)
+    public void Activate(Kart kart, int seed)
     {
-        _kart = kart;
+        var mode = EndlessRoadMode.Instance;
+        mode.StartRun(kart, seed);
         if (_streamer == null || !IsInstanceValid(_streamer))
         {
             _streamer = new EndlessRoadStreamer();
@@ -53,13 +53,12 @@ public partial class EndlessRoadDirector : Node
         }
         _score.BindKart(kart);
         _rivals.BindKart(kart);
-        if (resetRoad && EndlessRoadMode.Instance != null)
-        {
-            EndlessRoadSettings s = EndlessRoadMode.Instance.Settings;
-            int seed = EndlessRoadMode.Instance.RunSeed;
-            _streamer.Settings = s;
-            _streamer.Initialize(seed);
-        }
+        _rivals.Clear();
+        _streamer.Settings = mode.Settings;
+        _streamer.Initialize(seed);
+        // Reclaim temporary scene wrappers during the countdown, never while driving.
+        System.GC.Collect(System.GC.MaxGeneration, System.GCCollectionMode.Optimized,
+            blocking: false, compacting: false);
     }
 
     public void Deactivate()
@@ -68,12 +67,6 @@ public partial class EndlessRoadDirector : Node
         _score?.QueueFree(); _score = null;
         _rivals?.QueueFree(); _rivals = null;
         _streamer?.Clear(); _streamer?.QueueFree(); _streamer = null;
-        _kart = null;
-    }
-
-    public void Tick(float dt)
-    {
-        if (_streamer == null || _kart == null || !IsInstanceValid(_kart)) return;
-        _streamer.UpdateStream(_kart.GlobalPosition.Z);
+        EndlessRoadMode.Instance?.ResetRun();
     }
 }

@@ -20,6 +20,7 @@ public partial class PickupZone : Area3D
     private OmniLight3D _markerLight;
     private HolographicArrow _markerArrow;
     private Color _markerColor;
+    private float _lastMarkerAlpha = -1f;
 
     public override void _Ready()
     {
@@ -274,6 +275,9 @@ public partial class PickupZone : Area3D
             target.Kind == TaxiMode.ObjectiveKind.Pickup && target.WorldPosition.DistanceSquaredTo(GlobalPosition) < 0.01f;
         float distance = localKart.GlobalPosition.DistanceTo(GlobalPosition);
         float alpha = selected ? distance <= 5.5f ? 0.14f : distance <= 12.0f ? 0.22f : 0.30f : 0.10f;
+        // Each alpha band uniquely identifies the material and light settings.
+        if (alpha == _lastMarkerAlpha) return;
+        _lastMarkerAlpha = alpha;
         foreach (StandardMaterial3D material in _markerMaterials)
         {
             material.AlbedoColor = new Color(_markerColor.R, _markerColor.G, _markerColor.B, alpha);
@@ -292,6 +296,10 @@ public partial class PickupZone : Area3D
 
     private void TriggerBoarding(Kart kart)
     {
+        // The refill callback counts only live zones. QueueFree defers destruction
+        // until the end of the frame, so progress can still be reset below.
+        if (IsQueuedForDeletion()) return;
+        QueueFree();
         var data = new GameManager.CustomerData
         {
             Distance = Distance,
@@ -312,8 +320,6 @@ public partial class PickupZone : Area3D
                 k.SetBoardingProgress(0.0f);
         }
 
-        // Delete the pickup zone
-        QueueFree();
     }
 
     private void UpdatePassengerBoarding(Kart kart, float progress)

@@ -27,6 +27,11 @@ public partial class GameManager : Node
     private readonly Dictionary<int, int> _nextSnapshotSequences = new();
     private bool _multiplayerSignalsConnected;
     private readonly List<Kart> _aiKarts = new();
+    private readonly RivalLivery[] _rivalLiveries =
+    {
+        new("3552ec", "37f2ff", "4cfbff"),
+        new("ef3856", "fff2ca", "ff7592")
+    };
 
     public override void _Ready()
     {
@@ -174,6 +179,7 @@ public partial class GameManager : Node
         aiKart.AddChild(new KartAIController());
 
         GetParent()?.AddChild(aiKart);
+        _rivalLiveries[rivalIndex % _rivalLiveries.Length].Apply(aiKart);
         aiKart.ConfigureIdentityGlow(rivalIndex % 2 == 0 ? new Color(1.0f, 0.02f, 0.48f) : new Color(1.0f, 0.68f, 0.08f));
         aiKart.ResetForRun(GetSpawnTransform(rivalIndex + 1));
         _playerKarts[aiId] = aiKart;

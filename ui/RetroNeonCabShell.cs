@@ -8,7 +8,6 @@ public partial class RetroNeonCabShell : CanvasLayer
     [Export] public NodePath PostProcessMeshPath { get; set; } = "../Camera3D/MeshInstance3D";
     [Export] public int DefaultPixelation { get; set; } = 4;
 
-    private const string VersionText = "v1.86 - PAIN TAXI EDITION";
     private const string SettingsPath = "user://pain_taxi_settings.cfg";
     private const int PitRepairCost = 100;
     private static string ResolvedSettingsPath => HarnessProfile.Resolve(SettingsPath);
@@ -42,8 +41,9 @@ public partial class RetroNeonCabShell : CanvasLayer
     private RetroVignetteOverlay _crtOverlay;
 
     private Label _scoreLabel;
-    private Label _boostLabel;
+    private Label _healthLabel;
     private RetroSpeedometer _speedometer;
+    private Slipstream _slipstream;
     private Label _timerLabel;
     private Label _rankLabel;
     private double _playTime;
@@ -56,9 +56,14 @@ public partial class RetroNeonCabShell : CanvasLayer
     private ProgressBar _panicBar;
     private Label _stopLabel;
     private Label _countdownLabel;
-    private Label _objectiveLabel;
+    private Label _shiftTag;
+    private int _cachedShift, _cachedQuota, _cachedEarnings, _cachedRivals;
+    private string _roadStatus;
+    private bool _cachedBoostReady;
+    private Tween _speechTween;
     private Label _resultTitleLabel;
     private Label _resultGradeLabel;
+    private Label _resultHint;
     private Label _vehicleSubtitleLabel;
     
     private bool _wasBoarding = false;
@@ -74,8 +79,6 @@ public partial class RetroNeonCabShell : CanvasLayer
     private KartPrompt _activePromptKind = KartPrompt.None;
     private Color _activePromptTint = Colors.White;
     private string _activePromptText = string.Empty;
-    // Time the current prompt was first requested, used for the GO fade.
-    private ulong _activePromptStartedMs;
 
     // Tracks the previous frame's repair-shop-in-progress state so we can
     // emit a one-shot GO when the repair finishes (without that we'd just
@@ -104,7 +107,6 @@ public partial class RetroNeonCabShell : CanvasLayer
             _activePromptKind = kind;
             _activePromptTint = tint;
             _activePromptText = text;
-            _activePromptStartedMs = Time.GetTicksMsec();
         }
         else if (_activePromptText != text)
         {
@@ -120,13 +122,13 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Button _pitArmorButton;
     private Button _pitNitrousButton;
     private Button _pitRadarButton;
+    private Control _pitStopSection;
     private Label _weaponLabel;
     private Label _connectionStatusLabel;
     private LineEdit _joinAddressField;
     private LineEdit _playerNameField;
-    private Label _driftMetersLabel;
     private Label _pauseSpeedLabel;
-    private Label _pauseDriftLabel;
+    private Label _pauseDistanceLabel;
     private Label _volumeLabel;
     private HSlider _volumeSlider;
     private Label _pixelLabel;
@@ -144,6 +146,9 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Label _crownGaragePaintLabel;
     private Label _crownGarageStatusLabel;
     private readonly Dictionary<int, Button> _pixelButtons = new();
+    private readonly List<Button> _lookButtons = new();
+    private static readonly string[] Looks = { "CLASSIC", "NEON", "ARCADE", "CLEAR" };
+    private int _look = 1;
 
     private FontFile _fontBody;
     private FontFile _fontPixel;
@@ -152,14 +157,16 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Kart _kart;
     private ShaderMaterial _postProcessMaterial;
     private MeshInstance3D _postProcessMesh;
+    private SubViewport _pixelWorld;
+    private TextureRect _worldImage;
+    public SubViewport PixelWorld => _pixelWorld;
     private Transform3D _kartInitialTransform;
     private bool _hasKartInitialTransform;
     private bool _pendingStartRun;
     private bool _pendingStartEndless;
     private int? _pendingSeedOverride;
     private bool _modeEventsWired;
-    private bool _endlessRoadActive;
-    private bool _endlessResultsShown;
+    private static bool OnHighway => EndlessRoadMode.Instance is { State: not EndlessRoadMode.RunState.Idle };
     private int _announcedUnlockMask = -1;
     private int _awaitingBindingIndex = -1;
     private readonly List<Button> _bindingButtons = new();
@@ -171,14 +178,14 @@ public partial class RetroNeonCabShell : CanvasLayer
     private int _pixelationFactor;
     private float _masterVolume = 80.0f;
     private bool _audioEnabled = true;
-    private bool _scanlinesEnabled = true;
-    private bool _crtEnabled = true;
+    private bool _scanlinesEnabled;
+    private bool _crtEnabled;
     private bool _reducedMotion;
     private int _crownPaintIndex;
     private int _crownSelectedView;
     private bool _crownRoofSignVisible = true;
     private int _selectedVehicleOption;
-    private double _score;
+    private double _cityDistance;
     private double _driftMeters;
     private ulong _lastFareReceiptSeen;
 
@@ -191,7 +198,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     private int _cachedMph = int.MinValue;
     private int _cachedCountdownSec = int.MinValue;
     private int _cachedObjectiveDistance = int.MinValue;
-    private bool _cachedObjectiveDropoff;
+    private TaxiMode.ObjectiveKind _cachedObjectiveKind;
     private bool _cachedObjectiveSearching;
     private Color _cachedObjectiveColor = new(-1.0f, -1.0f, -1.0f, -1.0f);
     private int _cachedTimerSec = int.MinValue;
@@ -199,6 +206,8 @@ public partial class RetroNeonCabShell : CanvasLayer
     private int _cachedRankTotal = int.MinValue;
     private EndlessRoadMode.RunState _cachedErState = (EndlessRoadMode.RunState)(-1);
     private Label _floatingCashLabel;
+    private float _rewardTime = 1.6f;
+    private bool _rewardFontReady;
     private PanelContainer _passengerSpeechPanel;
     private Label _passengerSpeechLabel;
     private ulong _lastPassengerSpeechMs;
@@ -228,6 +237,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         GetViewport().SizeChanged += UpdateCrtTransform;
         GetViewport().SizeChanged += SyncModalViewports;
+        GetViewport().SizeChanged += UpdatePixelWorld;
     }
 
     public override void _ExitTree()
@@ -239,6 +249,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         {
             GetViewport().SizeChanged -= UpdateCrtTransform;
             GetViewport().SizeChanged -= SyncModalViewports;
+            GetViewport().SizeChanged -= UpdatePixelWorld;
+            if (_pixelWorld != null)
+                GetViewport().Disable3D = false;
         }
 
         _modalViewportSyncs.Clear();
@@ -251,15 +264,12 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         if (EndlessRoadMode.Instance != null)
         {
-            EndlessRoadMode.Instance.ScoreChanged -= OnEndlessScoreChanged;
             EndlessRoadMode.Instance.StateChanged -= OnEndlessStateChanged;
         }
 
         if (_modeEventsWired && TaxiMode.Instance != null)
         {
             TaxiMode.Instance.MatchStateChanged -= OnMatchStateChanged;
-            TaxiMode.Instance.ScoreboardChanged -= OnScoreboardChanged;
-            TaxiMode.Instance.CheckpointChanged -= OnCheckpointChanged;
         }
     }
 
@@ -297,35 +307,25 @@ public partial class RetroNeonCabShell : CanvasLayer
     {
         WireModeEvents();
 
-        // Keep the endless road's mode tick and streaming alive even when the shell
-        // is not on the gameplay screen (countdown/results live there).
-        EndlessRoadDirector.Instance?.Tick((float)delta);
+        if (_currentScreen == ShellScreen.Gameplay && _rewardTime < 1.6f)
+            AnimateReward((float)delta);
 
         if (_currentScreen != ShellScreen.Gameplay)
             return;
 
-        // Endless Road owns its own score/distance/health — keep HUD streaming from the mode.
-        if (_endlessRoadActive && EndlessRoadMode.Instance != null)
+        float speed = GetKartSpeedMetersPerSecond();
+        if (OnHighway)
         {
-            float erSpeed = EndlessRoadMode.Instance.CurrentSpeedMps;
             if (EndlessRoadMode.Instance.State == EndlessRoadMode.RunState.Running)
                 _playTime += delta;
-            _driftMeters += erSpeed * delta;
-            UpdateGameplayStats(erSpeed);
-            // Drive the chunk streamer off the kart's actual Z.
-            if (_kart != null && GodotObject.IsInstanceValid(_kart))
-                EndlessRoadMode.Instance.UpdateStreamer(_kart.GlobalPosition.Z);
-            return;
         }
-
-        float speed = GetKartSpeedMetersPerSecond();
-        if (!IsNetworked() && TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Active)
+        else if (!IsNetworked() && TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Active)
         {
-            _score += delta * (45.0 + speed * 6.0);
             _playTime += delta;
+            _cityDistance += speed * delta;
         }
-        _driftMeters += speed * delta;
-
+        if (_kart?.CurrentDriftPhase == Kart.DriftPhase.Holding)
+            _driftMeters += speed * delta;
         UpdateGameplayStats(speed);
     }
 
@@ -340,16 +340,13 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         _pendingStartRun = false;
         _pendingStartEndless = false;
-        _score = 0.0;
+        _cityDistance = 0.0;
         _playTime = 0.0;
         _driftMeters = 0.0;
-        _modeEventsWired = false;
+        if (OnHighway) EndlessRoadDirector.Instance?.Deactivate();
+        ResetRunHud();
         WireModeEvents();
         TrackBuilder.Instance?.SetEndlessPresentation(false);
-        _endlessRoadActive = false;
-        if (_objectiveLabel != null && TaxiMode.Instance != null)
-            _objectiveLabel.Text = $"SHIFT 1  //  QUOTA {TaxiMode.Instance.WinningCashTarget}";
-        UpdateGameplayStats(GetKartSpeedMetersPerSecond());
         ShowScreen(ShellScreen.Gameplay);
         AnnounceNewUnlocks();
 
@@ -357,6 +354,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         {
             GameManager.Instance?.StartSoloSession();
         }
+        UpdateGameplayStats(GetKartSpeedMetersPerSecond());
     }
 
     /// <summary>
@@ -381,8 +379,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     public void StartDailyRun()
     {
-        _pendingSeedOverride = DailyRunSeed();
-        StartEndlessRoadRun();
+        StartEndlessRoadWithSeed(DailyRunSeed());
     }
 
     /// <summary>Starts Endless Road with a caller-supplied reproducible seed.</summary>
@@ -399,15 +396,15 @@ public partial class RetroNeonCabShell : CanvasLayer
     public Godot.Collections.Dictionary ObserveHarnessState()
     {
         Kart kart = _kart;
-        EndlessRoadMode endless = EndlessRoadMode.Instance;
+        EndlessRoadMode endless = OnHighway ? EndlessRoadMode.Instance : null;
         TaxiMode taxi = TaxiMode.Instance;
         bool validKart = kart != null && GodotObject.IsInstanceValid(kart);
         bool hasPassenger = validKart && kart.ActivePassenger.HasValue;
-        string modeName = _endlessRoadActive ? "endless" : taxi != null ? "taxi" : "unknown";
+        string modeName = OnHighway ? "endless" : taxi != null ? "taxi" : "unknown";
         int peerId = IsNetworked() ? Multiplayer.GetUniqueId() : 1;
-        double score = _endlessRoadActive && endless != null
+        double score = endless != null
             ? endless.Score
-            : GameManager.Instance?.GetPlayerScore(peerId) ?? _score;
+            : GameManager.Instance?.GetPlayerScore(peerId) ?? 0;
         double timeRemaining = taxi?.TimeRemaining ?? 0.0;
         float settleProgress = taxi?.GetDropoffSettleProgress(peerId) ?? 0.0f;
         bool repairActive = false;
@@ -436,14 +433,14 @@ public partial class RetroNeonCabShell : CanvasLayer
         result["actual_screen"] = _currentScreen.ToString().ToLowerInvariant();
         result["visible_screens"] = visibleScreens;
         result["mode"] = modeName;
-        result["phase"] = _endlessRoadActive && endless != null
+        result["phase"] = endless != null
             ? endless.State.ToString().ToLowerInvariant()
             : taxi?.Phase.ToString().ToLowerInvariant() ?? "unknown";
         result["score"] = score;
         result["elapsed_seconds"] = _playTime;
         result["time_remaining_seconds"] = timeRemaining;
         result["distance_meters"] = endless?.DistanceMeters ?? 0.0f;
-        result["health"] = _endlessRoadActive && endless != null
+        result["health"] = endless != null
             ? endless.Health
             : GameManager.Instance?.GetPlayerHealth(peerId) ?? 100;
         result["boost"] = endless?.Boost ?? 0.0f;
@@ -480,7 +477,8 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
 
         int best = RunRecordManager.GetEndlessBest(DailyRunSeed());
-        _dailyRunButton.Text = best > 0 ? $"DAILY RUN  •  BEST {best:N0} m" : "DAILY RUN";
+        _dailyRunButton.Text = best > 0 ? $"DAILY ROAD    {best:N0} m" : "DAILY ROAD";
+        _dailyRunButton.AddThemeFontSizeOverride("font_size", best > 0 ? 24 : 31);
     }
 
     private void StartEndlessRoad()
@@ -494,37 +492,34 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         _pendingStartRun = false;
         _pendingStartEndless = false;
+        if (IsNetworked() || !IsInstanceValid(_kart)) return;
         // Consumed here so a later unseeded run is not pinned to the daily seed.
-        int? seedOverride = _pendingSeedOverride;
+        int seedOverride = _pendingSeedOverride ?? (int)GD.RandRange(1, 2147483646);
         _pendingSeedOverride = null;
-        _score = 0.0;
+        _cityDistance = 0.0;
         _playTime = 0.0;
         _driftMeters = 0.0;
-        _endlessRoadActive = true;
-        _endlessResultsShown = false;
-        _modeEventsWired = false;
+        _objectiveDirectionLabel.Visible = false;
+        if (!_rewardFontReady && _fontOrbitron != null)
+        {
+            // Cache the score font and its outline before the first impact.
+            foreach (char ch in "TAKEDOWN! +BOOST RIVAL WRECKED! +95 NEAR MISS!")
+            {
+                int glyph = _fontOrbitron.GetGlyphIndex(36, ch, 0);
+                _fontOrbitron.RenderGlyph(0, new Vector2I(36, 0), glyph);
+                _fontOrbitron.RenderGlyph(0, new Vector2I(36, 8), glyph);
+            }
+            _rewardFontReady = true;
+        }
         WireModeEvents();
         TrackBuilder.Instance?.SetEndlessPresentation(true);
-        UpdateGameplayStats(GetKartSpeedMetersPerSecond());
+        GameManager.Instance?.ResetSoloSession();
+        EndlessRoadDirector.EnsureInTree(this);
+        EndlessRoadDirector.Instance.Activate(_kart, seedOverride);
+        ResetRunHud();
         ShowScreen(ShellScreen.Gameplay);
         AnnounceNewUnlocks();
-
-        if (!IsNetworked())
-        {
-            EndlessRoadMode.Instance?.StartRun(seedOverride);
-            GameManager.Instance?.ResetSoloSession();
-            // Bind the rival + score systems to this kart and bring up the road.
-            Kart kart = _kart ?? GetNodeOrNull<Kart>(KartPath);
-            if (kart != null)
-            {
-                EndlessRoadSettings settings = EndlessRoadMode.Instance?.Settings;
-                float startHeight = settings?.StartHeight ?? 0.65f;
-                float startZ = settings?.StartZ ?? 8.0f;
-                kart.ResetForRun(new Transform3D(Basis.Identity, new Vector3(0.0f, startHeight, startZ)));
-                EndlessRoadDirector.EnsureInTree(this);
-                EndlessRoadDirector.Instance?.Activate(kart, true);
-            }
-        }
+        UpdateGameplayStats(0);
     }
 
     public void HostRush()
@@ -594,11 +589,17 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     public void ResumeRun()
     {
+        _cachedErState = (EndlessRoadMode.RunState)(-1);
         ShowScreen(ShellScreen.Gameplay);
     }
 
     public void RestartRun()
     {
+        if (OnHighway)
+        {
+            StartEndlessRoadWithSeed(EndlessRoadMode.Instance.RunSeed);
+            return;
+        }
         ResetKart();
         StartRun();
     }
@@ -608,6 +609,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (!IsNetworked() && TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Intermission)
         {
             ShowScreen(ShellScreen.Gameplay);
+            ResetRunHud();
             GameManager.Instance?.ContinueSoloSession();
             return;
         }
@@ -661,11 +663,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     public void ExitToMainMenu()
     {
-        if (_endlessRoadActive)
-        {
-            EndlessRoadDirector.Instance?.Deactivate();
-            _endlessRoadActive = false;
-        }
+        if (OnHighway) EndlessRoadDirector.Instance?.Deactivate();
         TrackBuilder.Instance?.SetEndlessPresentation(false);
         if (IsNetworked())
             MultiplayerManager.Instance?.Disconnect();
@@ -700,14 +698,26 @@ public partial class RetroNeonCabShell : CanvasLayer
         ShowScreen(ShellScreen.Main);
     }
 
+    public void SetVisualPreset(int index)
+    {
+        _look = Mathf.Clamp(index, 0, Looks.Length - 1);
+        SetPixelation(_look switch { 2 => 3, 3 => 1, _ => 2 });
+        SetScanlinesEnabled(_look is 0 or 2);
+        SetCrtEnabled(_look is 0 or 2);
+    }
+
     public void SetPixelation(int factor)
     {
         _pixelationFactor = Mathf.Clamp(factor, 1, 16);
         _postProcessMaterial?.SetShaderParameter("pixel_size", _pixelationFactor);
+        _postProcessMaterial?.SetShaderParameter("treatment", _look);
+        for (int i = 0; i < _lookButtons.Count; i++)
+            ApplyPixelButtonStyle(_lookButtons[i], i == _look);
         // The grade, quantisation, and dither run in one full-screen pass even at 1x, so OFF
         // hides the overlay instead of paying for a pass with neutral settings.
         if (_postProcessMesh != null)
             _postProcessMesh.Visible = _pixelationFactor > 1;
+        UpdatePixelWorld();
 
         if (_pixelLabel != null)
             _pixelLabel.Text = PixelationLabel(_pixelationFactor);
@@ -719,11 +729,54 @@ public partial class RetroNeonCabShell : CanvasLayer
         }
     }
 
+    // The retro pass takes one sample per pixel block. Render directly on
+    // that grid, then nearest-expand only the world. HUD and menus stay native.
+    private void UpdatePixelWorld()
+    {
+        if (_postProcessMaterial == null || DisplayServer.GetName() == "headless" ||
+            _postProcessMesh.GetParent() is not Camera3D camera) return;
+        Viewport main = GetViewport();
+        Vector2I size = GetWindow().Size;
+        int scale = _pixelationFactor == 3 ? 3 : _pixelationFactor % 2 == 0 ? 2 : 1;
+        bool useGrid = scale > 1 && size.X >= scale && size.Y >= scale;
+        if (useGrid && _pixelWorld == null)
+        {
+            var layer = new CanvasLayer { Layer = -1, Name = "PixelWorldLayer" };
+            AddChild(layer);
+            _pixelWorld = new SubViewport
+            {
+                Name = "PixelWorld", World3D = main.World3D, HandleInputLocally = false,
+                GuiDisableInput = true, MeshLodThreshold = main.MeshLodThreshold * 0.5f,
+                Msaa3D = Viewport.Msaa.Msaa2X
+            };
+            layer.AddChild(_pixelWorld);
+            RenderingServer.ViewportAttachCamera(_pixelWorld.GetViewportRid(), camera.GetCameraRid());
+            _worldImage = new TextureRect
+            {
+                Texture = _pixelWorld.GetTexture(), TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, MouseFilter = Control.MouseFilterEnum.Ignore
+            };
+            layer.AddChild(_worldImage);
+            _worldImage.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        }
+        _postProcessMaterial.SetShaderParameter("grid_scale", useGrid ? scale : 1);
+        bool showRoad = _currentScreen != ShellScreen.Main;
+        main.Disable3D = useGrid || !showRoad;
+        if (_pixelWorld == null) return;
+        if (useGrid)
+        {
+            _pixelWorld.Size = (size + Vector2I.One * (scale - 1)) / scale;
+            _pixelWorld.MeshLodThreshold = main.MeshLodThreshold / scale;
+        }
+        _worldImage.Visible = useGrid && showRoad;
+        _pixelWorld.RenderTargetUpdateMode = useGrid && showRoad ? SubViewport.UpdateMode.Always : SubViewport.UpdateMode.Disabled;
+    }
+
     public void SetScanlinesEnabled(bool enabled)
     {
         _scanlinesEnabled = enabled;
         if (_scanlineOverlay != null)
-            _scanlineOverlay.Visible = enabled && _currentScreen != ShellScreen.CrownGarage;
+            _scanlineOverlay.Visible = enabled && _currentScreen == ShellScreen.Gameplay;
         if (_scanlineButton != null)
         {
             _scanlineButton.Text = enabled ? "ON" : "OFF";
@@ -750,7 +803,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     {
         _crtEnabled = enabled;
         if (_crtOverlay != null)
-            _crtOverlay.Visible = enabled;
+            _crtOverlay.Visible = enabled && _currentScreen == ShellScreen.Gameplay;
         if (_crtButton != null)
         {
             _crtButton.Text = enabled ? "ON" : "OFF";
@@ -827,9 +880,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         ConfigureScreenFocus(_resultsScreen);
         ConfigureScreenFocus(_crownGarageScreen);
 
-        _audioButton = MakePixelButton("FX: ON", true, 112.0f, 34.0f);
+        _audioButton = MakePixelButton("AUDIO ON", true, 112.0f, 34.0f);
         _audioButton.Name = "AudioToggleButton";
-        AnchorTopRight(_audioButton, 16.0f, 16.0f, 116.0f, 36.0f);
+        AnchorTopRight(_audioButton, 16.0f, 16.0f, 158.0f, 36.0f);
         _audioButton.Pressed += ToggleAudio;
         _shellRoot.AddChild(_audioButton);
 
@@ -840,169 +893,6 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crtOverlay = new RetroVignetteOverlay { Name = "CrtVignetteOverlay" };
         ConfigureFullRect(_crtOverlay);
         _shellRoot.AddChild(_crtOverlay);
-    }
-
-    private Control BuildMainMenuScreen()
-    {
-        Control screen = FullRectControl("MainMenuScreen");
-        screen.MouseFilter = Control.MouseFilterEnum.Stop;
-
-        ColorRect bg = FullRectColor("MainBackground", Hex("0b0214"));
-        screen.AddChild(bg);
-
-        ColorRect headerGradient = new()
-        {
-            Name = "HeaderGradient",
-            Color = Hex("10031f"),
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        headerGradient.AnchorRight = 1.0f;
-        headerGradient.AnchorBottom = 0.52f;
-        screen.AddChild(headerGradient);
-
-        RetroSunControl sun = new() { Name = "NeonSun" };
-        AnchorCenter(sun, 320.0f, 320.0f, 0.0f, -22.0f);
-        screen.AddChild(sun);
-
-        RetroGridBackground grid = new() { Name = "NeonGrid" };
-        ConfigureFullRect(grid);
-        screen.AddChild(grid);
-
-        VBoxContainer titleStack = new()
-        {
-            Name = "TitleStack",
-            Alignment = BoxContainer.AlignmentMode.Center,
-            MouseFilter = Control.MouseFilterEnum.Ignore
-        };
-        titleStack.AnchorLeft = 0.5f;
-        titleStack.AnchorRight = 0.5f;
-        titleStack.AnchorTop = 0.08f;
-        titleStack.AnchorBottom = 0.44f;
-        titleStack.OffsetLeft = -440.0f;
-        titleStack.OffsetRight = 440.0f;
-        titleStack.AddThemeConstantOverride("separation", -8);
-        screen.AddChild(titleStack);
-
-        Label scriptLabel = MakeLabel("PAIN", _fontScript, 88, Hex("ff2d7a"), HorizontalAlignment.Center);
-        scriptLabel.Name = "EightiesLabel";
-        scriptLabel.RotationDegrees = -10.0f;
-        scriptLabel.AddThemeColorOverride("font_shadow_color", Hex("ff0055"));
-        scriptLabel.AddThemeConstantOverride("shadow_offset_x", 4);
-        scriptLabel.AddThemeConstantOverride("shadow_offset_y", 4);
-        titleStack.AddChild(scriptLabel);
-
-        Label title = MakeLabel("TAXI", _fontOrbitron, 82, Hex("00f0ff"), HorizontalAlignment.Center);
-        title.Name = "ChromeOverdriveTitle";
-        title.AddThemeColorOverride("font_outline_color", Hex("003366"));
-        title.AddThemeConstantOverride("outline_size", 4);
-        title.AddThemeColorOverride("font_shadow_color", Hex("04020a"));
-        title.AddThemeConstantOverride("shadow_offset_x", 5);
-        title.AddThemeConstantOverride("shadow_offset_y", 5);
-        title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        titleStack.AddChild(title);
-
-        Label subtitle = MakeLabel("DOWNTOWN NEVER SLEEPS", _fontBody, 30, Hex("f5c451"), HorizontalAlignment.Center);
-        subtitle.Name = "Subtitle";
-        subtitle.AddThemeColorOverride("font_outline_color", Hex("10031f"));
-        subtitle.AddThemeConstantOverride("outline_size", 6);
-        titleStack.AddChild(subtitle);
-
-        ScrollContainer menuScroll = new()
-        {
-            Name = "MainMenuScroll",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
-        };
-        menuScroll.AnchorLeft = 0.5f;
-        menuScroll.AnchorRight = 0.5f;
-        menuScroll.AnchorTop = 0.39f;
-        menuScroll.AnchorBottom = 0.97f;
-        menuScroll.OffsetLeft = -316.0f;
-        menuScroll.OffsetRight = 316.0f;
-        menuScroll.OffsetTop = 0.0f;
-        menuScroll.OffsetBottom = 0.0f;
-        screen.AddChild(menuScroll);
-
-        VBoxContainer menuButtons = new()
-        {
-            Name = "MainMenuButtons",
-            Alignment = BoxContainer.AlignmentMode.Center,
-            CustomMinimumSize = new Vector2(600.0f, 0.0f),
-            SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter
-        };
-        // Menu content fits the scroll viewport (about 626 px at 1080p); the garage
-        // customization row only expands when the Crown Victoria is selected.
-        menuButtons.AddThemeConstantOverride("separation", 10);
-        menuScroll.AddChild(menuButtons);
-
-        Button start = MakePixelButton("START DOWNTOWN SHIFT", true, 600.0f, 64.0f);
-        start.Name = "StartRunButton";
-        start.Pressed += StartRun;
-        menuButtons.AddChild(start);
-
-        Button endless = MakePixelButton("ENDLESS ROAD", false, 600.0f, 64.0f);
-        endless.Name = "EndlessRoadButton";
-        endless.Pressed += StartEndlessRoad;
-        menuButtons.AddChild(endless);
-
-        _dailyRunButton = MakePixelButton("DAILY RUN", false, 600.0f, 64.0f);
-        _dailyRunButton.Name = "DailyRunButton";
-        _dailyRunButton.Pressed += StartDailyRun;
-        menuButtons.AddChild(_dailyRunButton);
-        RefreshDailyRunLabel();
-
-        VBoxContainer garageColumn = new() { Name = "GarageColumn", Alignment = BoxContainer.AlignmentMode.Center };
-        garageColumn.AddThemeConstantOverride("separation", 2);
-
-        HBoxContainer garageRow = new() { Name = "GarageSelector", Alignment = BoxContainer.AlignmentMode.Center };
-        garageRow.AddThemeConstantOverride("separation", 8);
-        Button previousCar = MakePixelButton("<", false, 48.0f, 42.0f);
-        previousCar.Name = "PreviousCarButton";
-        previousCar.Pressed += () => CycleVehicle(-1);
-        garageRow.AddChild(previousCar);
-        _vehicleLabel = MakeLabel("CAR: NEON CAB", _fontBody, 24, Hex("f5c451"), HorizontalAlignment.Center);
-        _vehicleLabel.CustomMinimumSize = new Vector2(248.0f, 42.0f);
-        garageRow.AddChild(WrapDarkBox("VehicleNameBox", _vehicleLabel));
-        Button nextCar = MakePixelButton(">", false, 48.0f, 42.0f);
-        nextCar.Name = "NextCarButton";
-        nextCar.Pressed += () => CycleVehicle(1);
-        garageRow.AddChild(nextCar);
-        garageColumn.AddChild(garageRow);
-
-        _vehicleSubtitleLabel = MakeLabel("[BALANCED ALL-ROUNDER]", _fontPixel, 12, Hex("35e7f2"), HorizontalAlignment.Center);
-        _vehicleSubtitleLabel.Name = "VehicleSubtitleLabel";
-        garageColumn.AddChild(_vehicleSubtitleLabel);
-
-        VBoxContainer crownCustomization = new() { Name = "CrownVictoriaCustomization", Alignment = BoxContainer.AlignmentMode.Center };
-        Button customize = MakePixelButton("CUSTOMIZE CROWN  ›", true, 440.0f, 44.0f);
-        customize.Name = "OpenCrownGarageButton";
-        customize.Pressed += OpenCrownGarage;
-        crownCustomization.AddChild(customize);
-        _crownCustomization = crownCustomization;
-        garageColumn.AddChild(crownCustomization);
-        crownCustomization.Visible = false;
-
-        menuButtons.AddChild(garageColumn);
-
-        Button multiplayer = MakePixelButton("MULTIPLAYER", true, 600.0f, 64.0f);
-        multiplayer.Name = "MultiplayerButton";
-        multiplayer.Pressed += () => ShowScreen(ShellScreen.Multiplayer);
-        menuButtons.AddChild(multiplayer);
-
-        Button settings = MakePixelButton("SETTINGS", false, 600.0f, 64.0f);
-        settings.Name = "MainSettingsButton";
-        settings.Pressed += () => OpenSettings("main");
-        menuButtons.AddChild(settings);
-
-        Button credits = MakePixelButton("CREDITS", false, 600.0f, 64.0f);
-        credits.Name = "CreditsButton";
-        credits.Pressed += OpenCredits;
-        menuButtons.AddChild(credits);
-
-        Label version = MakeLabel(VersionText, _fontBody, 18, Hex("8c89a0"), HorizontalAlignment.Center);
-        version.Name = "VersionLabel";
-        menuButtons.AddChild(version);
-
-        return screen;
     }
 
     private void CycleVehicle(int direction)
@@ -1042,13 +932,14 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
 
         if (_vehicleLabel != null)
-            _vehicleLabel.Text = $"CAR: {_kart.VehicleName}";
+            _vehicleLabel.Text = _kart.VehicleName;
 
         if (_vehicleSubtitleLabel != null)
-            _vehicleSubtitleLabel.Text = $"[{_kart.GetVehicleSubtitle()}]";
+            _vehicleSubtitleLabel.Text = _kart.GetVehicleSubtitle();
 
         if (_crownCustomization != null)
             _crownCustomization.Visible = _kart.VehicleOption == 5;
+        _menuCab?.ShowCar(_kart);
         RefreshCrownCustomizationLabels();
     }
 
@@ -1351,6 +1242,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         Control screen = FullRectControl("GameplayScreen");
         screen.MouseFilter = Control.MouseFilterEnum.Ignore;
 
+        _slipstream = new Slipstream { Name = "Slipstream", MouseFilter = Control.MouseFilterEnum.Ignore };
+        ConfigureFullRect(_slipstream);
+        screen.AddChild(_slipstream);
+
         HBoxContainer hudRow = new()
         {
             Name = "HudTopLeft",
@@ -1365,18 +1260,19 @@ public partial class RetroNeonCabShell : CanvasLayer
         hudRow.AddThemeConstantOverride("separation", 6);
         screen.AddChild(hudRow);
 
-        _scoreLabel = MakeLabel("CASH: $0", _fontBody, 30, Colors.White, HorizontalAlignment.Center);
+        _scoreLabel = MakeLabel("$0", _fontOrbitron, 26, Colors.White, HorizontalAlignment.Center);
         hudRow.AddChild(WrapPill("ScorePill", _scoreLabel, Hex("f5c451"), 170.0f, 60.0f));
 
-        _boostLabel = MakeLabel("HP: 100%", _fontBody, 30, Colors.White, HorizontalAlignment.Center);
-        hudRow.AddChild(WrapPill("BoostPill", _boostLabel, Hex("ed3b8b"), 150.0f, 60.0f));
+        _healthLabel = MakeLabel("HP 100%", _fontBody, 34, Colors.White, HorizontalAlignment.Center);
+        hudRow.AddChild(WrapPill("BoostPill", _healthLabel, Hex("ff77a2"), 150.0f, 60.0f));
 
-        _timerLabel = MakeLabel("TIME: SOLO", _fontBody, 30, Colors.White, HorizontalAlignment.Center);
-        hudRow.AddChild(WrapPill("TimerPill", _timerLabel, Hex("f5c451"), 180.0f, 60.0f));
+        _timerLabel = MakeLabel("03:00", _fontOrbitron, 26, Colors.White, HorizontalAlignment.Center);
+        hudRow.AddChild(WrapPill("TimerPill", _timerLabel, Hex("79f5fa"), 156.0f, 60.0f));
 
         HBoxContainer hudRowRight = new()
         {
             Name = "HudTopRight",
+            Alignment = BoxContainer.AlignmentMode.End,
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         hudRowRight.AnchorLeft = 1.0f;
@@ -1390,7 +1286,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         hudRowRight.AddThemeConstantOverride("separation", 6);
         screen.AddChild(hudRowRight);
 
-        _rankLabel = MakeLabel("RANK: SOLO", _fontBody, 30, Colors.White, HorizontalAlignment.Center);
+        _rankLabel = MakeLabel("RANK", _fontBody, 34, Colors.White, HorizontalAlignment.Center);
         hudRowRight.AddChild(WrapPill("RankPill", _rankLabel, Hex("35e7f2"), 150.0f, 60.0f));
 
         _weaponLabel = MakeLabel("LOADOUT: READY", _fontBody, 24, Colors.White, HorizontalAlignment.Center);
@@ -1413,8 +1309,13 @@ public partial class RetroNeonCabShell : CanvasLayer
         objectivePanel.OffsetBottom = 92.0f;
         HBoxContainer objectiveRow = new() { Alignment = BoxContainer.AlignmentMode.Center };
         _objectiveDirectionLabel = MakeLabel("▲", _fontOrbitron, 40, Hex("35e7f2"), HorizontalAlignment.Center);
-        _objectiveDirectionLabel.CustomMinimumSize = new Vector2(52.0f, 0.0f);
-        _checkpointLabel = MakeLabel("PICKUP: SEARCHING", _fontBody, 30, Colors.White, HorizontalAlignment.Center);
+        _objectiveDirectionLabel.Name = "HeadingArrow";
+        _objectiveDirectionLabel.CustomMinimumSize = new Vector2(52, 52);
+        _objectiveDirectionLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        _objectiveDirectionLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        _objectiveDirectionLabel.Resized += () => _objectiveDirectionLabel.PivotOffset = _objectiveDirectionLabel.Size * 0.5f;
+        _checkpointLabel = MakeLabel("", _fontOrbitron, 25, Colors.White, HorizontalAlignment.Center);
+        _checkpointLabel.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
         objectiveRow.AddChild(_objectiveDirectionLabel);
         objectiveRow.AddChild(_checkpointLabel);
         objectivePanel.AddChild(objectiveRow);
@@ -1440,7 +1341,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         statusContainer.AddChild(_panicBar);
 
         _statusLabel = MakeLabel("STATUS: VACANT", _fontBody, 30, Hex("00ff00"), HorizontalAlignment.Center);
-        statusContainer.AddChild(WrapPill("StatusPill", _statusLabel, Hex("111122"), 360.0f, 50.0f));
+        statusContainer.AddChild(WrapPill("StatusPill", _statusLabel, Hex("79f5fa"), 360.0f, 50.0f));
 
         statusContainer.AnchorLeft = 0.5f;
         statusContainer.AnchorRight = 0.5f;
@@ -1453,6 +1354,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         screen.AddChild(statusContainer);
 
         _stopLabel = MakeLabel(">> STOP <<", _fontOrbitron, 48, Hex("ff0055"), HorizontalAlignment.Center);
+        _stopLabel.Name = "DrivingPrompt";
+        _stopLabel.AddThemeColorOverride("font_color", Colors.White);
+        _stopLabel.AddThemeColorOverride("font_outline_color", Hex("090717"));
+        _stopLabel.AddThemeConstantOverride("outline_size", 7);
         _stopLabel.AnchorLeft = 0.5f;
         _stopLabel.AnchorRight = 0.5f;
         _stopLabel.AnchorTop = 1.0f;
@@ -1464,16 +1369,17 @@ public partial class RetroNeonCabShell : CanvasLayer
         _stopLabel.Visible = false;
         screen.AddChild(_stopLabel);
 
-        _floatingCashLabel = MakeLabel("", _fontOrbitron, 36, Hex("00ff88"), HorizontalAlignment.Center);
+        _floatingCashLabel = MakeLabel("", _fontOrbitron, 36, Colors.White, HorizontalAlignment.Center);
         _floatingCashLabel.Name = "FloatingCashLabel";
         _floatingCashLabel.AnchorLeft = 0.5f;
         _floatingCashLabel.AnchorRight = 0.5f;
         _floatingCashLabel.AnchorTop = 0.5f;
         _floatingCashLabel.AnchorBottom = 0.5f;
-        _floatingCashLabel.OffsetLeft = -250.0f;
-        _floatingCashLabel.OffsetRight = 250.0f;
-        _floatingCashLabel.OffsetTop = 60.0f;
-        _floatingCashLabel.OffsetBottom = 110.0f;
+        _floatingCashLabel.PivotOffset = new Vector2(340, 25);
+        _floatingCashLabel.OffsetLeft = -340;
+        _floatingCashLabel.OffsetRight = 340;
+        _floatingCashLabel.OffsetTop = -150.0f;
+        _floatingCashLabel.OffsetBottom = -100.0f;
         _floatingCashLabel.AddThemeColorOverride("font_outline_color", Hex("090717"));
         _floatingCashLabel.AddThemeConstantOverride("outline_size", 8);
         _floatingCashLabel.Visible = false;
@@ -1487,28 +1393,28 @@ public partial class RetroNeonCabShell : CanvasLayer
             Visible = false
         };
         _passengerSpeechPanel.AddThemeStyleboxOverride("panel", MakePillStyle(Hex("f5c451")));
-        _passengerSpeechPanel.AnchorLeft = 0.5f;
-        _passengerSpeechPanel.AnchorRight = 0.5f;
+        _passengerSpeechPanel.AnchorLeft = 0;
+        _passengerSpeechPanel.AnchorRight = 0;
         _passengerSpeechPanel.AnchorTop = 1.0f;
         _passengerSpeechPanel.AnchorBottom = 1.0f;
-        _passengerSpeechPanel.OffsetLeft = -150.0f;
-        _passengerSpeechPanel.OffsetRight = 150.0f;
-        _passengerSpeechPanel.OffsetTop = -170.0f;
-        _passengerSpeechPanel.OffsetBottom = -124.0f;
-        _passengerSpeechLabel = MakeLabel("STEP ON IT!", _fontBody, 24, Hex("090717"), HorizontalAlignment.Center);
+        _passengerSpeechPanel.OffsetLeft = 32;
+        _passengerSpeechPanel.OffsetRight = 482;
+        _passengerSpeechPanel.OffsetTop = -88;
+        _passengerSpeechPanel.OffsetBottom = -32;
+        _passengerSpeechLabel = MakeLabel("STEP ON IT!", _fontBody, 24, Colors.White, HorizontalAlignment.Center);
         _passengerSpeechPanel.AddChild(_passengerSpeechLabel);
         screen.AddChild(_passengerSpeechPanel);
 
-        Label shiftTag = MakeLabel("DOWNTOWN SHIFT // CH 86", _fontPixel, 10, Hex("9ba8d8"), HorizontalAlignment.Left);
+        Label shiftTag = _shiftTag = MakeLabel("", _fontBody, 30, Hex("fcd34d"), HorizontalAlignment.Left);
         shiftTag.Name = "ShiftTag";
         shiftTag.AnchorLeft = 0.0f;
         shiftTag.AnchorTop = 0.0f;
         shiftTag.OffsetLeft = 32.0f;
-        shiftTag.OffsetTop = 96.0f;
-        shiftTag.OffsetRight = 310.0f;
-        shiftTag.OffsetBottom = 118.0f;
+        shiftTag.OffsetTop = 101.0f;
+        shiftTag.OffsetRight = 735.0f;
+        shiftTag.OffsetBottom = 134.0f;
         shiftTag.AddThemeColorOverride("font_outline_color", Hex("090717"));
-        shiftTag.AddThemeConstantOverride("outline_size", 4);
+        shiftTag.AddThemeConstantOverride("outline_size", 8);
         screen.AddChild(shiftTag);
 
         Button pause = MakePixelButton("PAUSE [ESC]", false, 148.0f, 40.0f);
@@ -1525,24 +1431,22 @@ public partial class RetroNeonCabShell : CanvasLayer
         _countdownLabel.AnchorBottom = 0.5f;
         _countdownLabel.OffsetLeft = -180.0f;
         _countdownLabel.OffsetRight = 180.0f;
-        _countdownLabel.OffsetTop = -90.0f;
-        _countdownLabel.OffsetBottom = 90.0f;
+        _countdownLabel.OffsetTop = -250.0f;
+        _countdownLabel.OffsetBottom = -70.0f;
         _countdownLabel.AddThemeColorOverride("font_outline_color", Hex("0b0214"));
         _countdownLabel.AddThemeConstantOverride("outline_size", 10);
         _countdownLabel.Visible = false;
         screen.AddChild(_countdownLabel);
 
-        // objectivePanel and _objectiveLabel removed by request
-
-        _speedometer = new RetroSpeedometer(_fontBody, _fontPixel) { Name = "SpeedometerGauge" };
+        _speedometer = new RetroSpeedometer(_fontOrbitron, _fontPixel) { Name = "SpeedometerGauge" };
         _speedometer.AnchorLeft = 1.0f;
         _speedometer.AnchorRight = 1.0f;
         _speedometer.AnchorTop = 1.0f;
         _speedometer.AnchorBottom = 1.0f;
-        _speedometer.OffsetLeft = -202.0f;
-        _speedometer.OffsetRight = -18.0f;
-        _speedometer.OffsetTop = -202.0f;
-        _speedometer.OffsetBottom = -18.0f;
+        _speedometer.OffsetLeft = -245.0f;
+        _speedometer.OffsetRight = -24.0f;
+        _speedometer.OffsetTop = -245.0f;
+        _speedometer.OffsetBottom = -24.0f;
         screen.AddChild(_speedometer);
 
         return screen;
@@ -1553,64 +1457,65 @@ public partial class RetroNeonCabShell : CanvasLayer
         Control screen = FullRectControl("PauseScreen");
         screen.MouseFilter = Control.MouseFilterEnum.Stop;
 
-        RetroCheckerboardOverlay checkerboard = new() { Name = "CheckerboardDeadspace" };
-        ConfigureFullRect(checkerboard);
-        screen.AddChild(checkerboard);
+        screen.AddChild(FullRectColor("PauseBackdrop", new Color(0.035f, 0.012f, 0.067f, 0.72f)));
 
-        PanelContainer panel = AddScrollablePanel(screen, "PausePanel", 454.0f, 420.0f);
+        PanelContainer panel = AddScrollablePanel(screen, "PausePanel", 480.0f, 410.0f);
 
         VBoxContainer stack = new()
         {
             Name = "PauseStack",
             Alignment = BoxContainer.AlignmentMode.Center
         };
-        stack.AddThemeConstantOverride("separation", 14);
+        stack.AddThemeConstantOverride("separation", 12);
         panel.AddChild(stack);
 
-        Label title = MakeLabel("- GAME PAUSED -", _fontBody, 45, Hex("ff007f"), HorizontalAlignment.Center);
+        Label title = MakeLabel("PAUSED", _fontOrbitron, 38, Hex("35e7f2"), HorizontalAlignment.Center);
         title.AddThemeColorOverride("font_shadow_color", Colors.Black);
         title.AddThemeConstantOverride("shadow_offset_x", 2);
         title.AddThemeConstantOverride("shadow_offset_y", 2);
         stack.AddChild(title);
 
-        ColorRect divider = new() { Name = "PauseDivider", Color = Hex("00f0ff"), CustomMinimumSize = new Vector2(0, 3) };
+        ColorRect divider = new() { Name = "PauseDivider", Color = Hex("ff2d7a"), CustomMinimumSize = new Vector2(0, 2) };
         stack.AddChild(divider);
 
         HBoxContainer stats = new()
         {
             Name = "PauseStats",
-            CustomMinimumSize = new Vector2(0, 78),
+            CustomMinimumSize = new Vector2(0, 68),
             Alignment = BoxContainer.AlignmentMode.Center
         };
         stats.AddThemeConstantOverride("separation", 18);
         stack.AddChild(WrapDarkBox("PauseStatsBox", stats));
 
-        _pauseDriftLabel = AddStat(stats, "DRIFT METERS", "0m", Hex("7bb374"));
-        _pauseSpeedLabel = AddStat(stats, "CURRENT SPEED", "000 MPH", Hex("fcd34d"));
-        _pauseRivalsLabel = AddStat(stats, "RIVALS OUT", "00 / 01", Hex("ff007f"));
+        _pauseDistanceLabel = AddStat(stats, "DIST", "0m", Hex("35e7f2"));
+        _pauseSpeedLabel = AddStat(stats, "SPEED", "000 MPH", Hex("f5c451"));
+        _pauseRivalsLabel = AddStat(stats, "RIVALS", "00", Hex("ff2d7a"));
 
-        Button resume = MakePixelButton("RESUME RUN", true, 360.0f, 48.0f);
+        Control pauseSpacer = new() { CustomMinimumSize = new Vector2(0, 2) };
+        stack.AddChild(pauseSpacer);
+
+        Button resume = MakePixelButton("RESUME", true, 412.0f, 52.0f);
         resume.Name = "ResumeButton";
         resume.Pressed += ResumeRun;
         stack.AddChild(resume);
 
-        Button settings = MakePixelButton("SETTINGS", false, 360.0f, 48.0f);
+        Button settings = MakePixelButton("SETTINGS", false, 412.0f, 44.0f);
         settings.Name = "PauseSettingsButton";
         settings.Pressed += () => OpenSettings("pause");
         stack.AddChild(settings);
 
-        Button restart = MakePixelButton("RESTART", false, 360.0f, 48.0f);
+        Button restart = MakePixelButton("RESTART", false, 412.0f, 44.0f);
         restart.Name = "RestartButton";
         restart.Pressed += RestartRun;
         stack.AddChild(restart);
 
-        Button quit = MakePixelButton("QUIT TO MAIN", false, 360.0f, 48.0f);
+        Button quit = MakePixelButton("QUIT TO MAIN", false, 412.0f, 44.0f);
         quit.Name = "QuitToMainButton";
         quit.AddThemeColorOverride("font_color", new Color(1.0f, 0.62f, 0.62f));
         quit.Pressed += ExitToMainMenu;
         stack.AddChild(quit);
 
-        Label hint = MakeLabel("PRESS [ESC] AGAIN TO RESUME DIRECTLY", _fontBody, 17, Hex("5a576a"), HorizontalAlignment.Center);
+        Label hint = MakeLabel("ESC RESUME", _fontPixel, 10, Hex("8c89a0"), HorizontalAlignment.Center);
         stack.AddChild(hint);
 
         return screen;
@@ -1620,74 +1525,126 @@ public partial class RetroNeonCabShell : CanvasLayer
     {
         Control screen = FullRectControl("ResultsScreen");
         screen.MouseFilter = Control.MouseFilterEnum.Stop;
-        screen.AddChild(FullRectColor("ResultsBackdrop", new Color(0.035f, 0.012f, 0.067f, 0.97f)));
+        screen.AddChild(FullRectColor("ResultsBackdrop", new Color(0.01f, 0.025f, 0.11f, 0.68f)));
 
         RetroGridBackground grid = new() { Name = "ResultsNeonGrid", Modulate = new Color(1, 1, 1, 0.3f) };
         ConfigureFullRect(grid);
         screen.AddChild(grid);
 
-        PanelContainer panel = AddScrollablePanel(screen, "ResultsPanel", 600.0f, 470.0f);
+        PanelContainer panel = AddScrollablePanel(screen, "ResultsPanel", 780.0f, 420.0f);
 
         VBoxContainer stack = new()
         {
             Name = "ResultsStack",
             Alignment = BoxContainer.AlignmentMode.Center
         };
-        stack.AddThemeConstantOverride("separation", 18);
+        stack.AddThemeConstantOverride("separation", 14);
         panel.AddChild(stack);
 
-        _resultTitleLabel = MakeLabel("SHIFT COMPLETE", _fontOrbitron, 48, Hex("fcd34d"), HorizontalAlignment.Center);
+        _resultTitleLabel = MakeLabel("SHIFT COMPLETE", _fontOrbitron, 40, Hex("f5c451"), HorizontalAlignment.Center);
         _resultTitleLabel.Name = "ResultTitleLabel";
         stack.AddChild(_resultTitleLabel);
 
-        _resultGradeLabel = MakeLabel("GRADE: S", _fontOrbitron, 34, Hex("fcd34d"), HorizontalAlignment.Center);
+        ColorRect resultsDivider = new() { Name = "ResultsDivider", Color = Hex("ff2d7a"), CustomMinimumSize = new Vector2(0, 2) };
+        stack.AddChild(resultsDivider);
+
+        HBoxContainer columns = new()
+        {
+            Name = "ResultsColumns",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        columns.AddThemeConstantOverride("separation", 18);
+        stack.AddChild(columns);
+
+        VBoxContainer summaryColumn = new()
+        {
+            Name = "ResultsSummaryColumn",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center
+        };
+        summaryColumn.AddThemeConstantOverride("separation", 10);
+        columns.AddChild(summaryColumn);
+
+        _resultGradeLabel = MakeLabel("GRADE: S", _fontOrbitron, 52, Hex("f5c451"), HorizontalAlignment.Center);
         _resultGradeLabel.Name = "ResultGradeLabel";
-        stack.AddChild(WrapDarkBox("ResultGradeBox", _resultGradeLabel));
+        summaryColumn.AddChild(_resultGradeLabel);
 
-        _resultSummaryLabel = MakeLabel("DOWNTOWN SHIFT COMPLETE", _fontBody, 28, Colors.White, HorizontalAlignment.Center);
+        _resultSummaryLabel = MakeLabel("DOWNTOWN SHIFT COMPLETE", _fontBody, 26, Hex("f2efff"), HorizontalAlignment.Center);
         _resultSummaryLabel.Name = "ResultSummaryLabel";
-        stack.AddChild(_resultSummaryLabel);
+        summaryColumn.AddChild(_resultSummaryLabel);
 
-        _resultStandingsLabel = MakeLabel("CASH: $0  •  RANK: 1/3", _fontBody, 30, Hex("00f0ff"), HorizontalAlignment.Center);
+        _resultStandingsLabel = MakeLabel("CASH: $0  •  RANK: 1/3", _fontBody, 28, Hex("35e7f2"), HorizontalAlignment.Center);
         _resultStandingsLabel.Name = "ResultStandingsLabel";
-        stack.AddChild(WrapDarkBox("ResultStandingsBox", _resultStandingsLabel));
+        summaryColumn.AddChild(WrapDarkBox("ResultStandingsBox", _resultStandingsLabel));
 
-        Label hint = MakeLabel("THE CITY IS READY FOR ANOTHER SHIFT", _fontPixel, 13, Hex("ff007f"), HorizontalAlignment.Center);
-        stack.AddChild(hint);
-
-        _pitRepairButton = MakePixelButton("REPAIR TAXI - $100", false, 380.0f, 44.0f);
-        _pitRepairButton.Name = "PitRepairButton";
-        _pitRepairButton.Pressed += BuyPitRepair;
-        stack.AddChild(_pitRepairButton);
-
-        _pitArmorButton = MakePixelButton("BUY ARMOR PLATING - $200", false, 380.0f, 44.0f);
-        _pitArmorButton.Name = "PitArmorButton";
-        _pitArmorButton.Pressed += BuyArmorUpgrade;
-        stack.AddChild(_pitArmorButton);
-
-        _pitNitrousButton = MakePixelButton("BUY NITROUS (3x) - $150", false, 380.0f, 44.0f);
-        _pitNitrousButton.Name = "PitNitrousButton";
-        _pitNitrousButton.Pressed += BuyNitrousUpgrade;
-        stack.AddChild(_pitNitrousButton);
-
-        _pitRadarButton = MakePixelButton("BUY FARE RADAR - $150", false, 380.0f, 44.0f);
-        _pitRadarButton.Name = "PitRadarButton";
-        _pitRadarButton.Pressed += BuyRadarUpgrade;
-        stack.AddChild(_pitRadarButton);
-
-        _resultRecordLabel = MakeLabel("PERSONAL BESTS: SHIFT 1  •  CASH $0", _fontBody, 20, Hex("fcd34d"), HorizontalAlignment.Center);
+        _resultRecordLabel = MakeLabel("PERSONAL BESTS: SHIFT 1  •  CASH $0", _fontBody, 20, Hex("f5c451"), HorizontalAlignment.Center);
         _resultRecordLabel.Name = "ResultRecordLabel";
-        stack.AddChild(WrapDarkBox("ResultRecordBox", _resultRecordLabel));
+        summaryColumn.AddChild(_resultRecordLabel);
 
-        _resultPrimaryButton = MakePixelButton("RUN IT AGAIN", true, 380.0f, 54.0f);
+        VBoxContainer pitColumn = new()
+        {
+            Name = "ResultsPitColumn",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center
+        };
+        pitColumn.AddThemeConstantOverride("separation", 10);
+        _pitStopSection = pitColumn;
+        columns.AddChild(pitColumn);
+
+        _resultHint = MakeLabel("", _fontBody, 26, Hex("ff7599"), HorizontalAlignment.Center);
+        pitColumn.AddChild(_resultHint);
+
+        GridContainer pitGrid = new()
+        {
+            Name = "PitStopGrid",
+            Columns = 2,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        pitGrid.AddThemeConstantOverride("h_separation", 10);
+        pitGrid.AddThemeConstantOverride("v_separation", 10);
+        pitColumn.AddChild(pitGrid);
+
+        _pitRepairButton = MakePixelButton("REPAIR TAXI - $100", false, 200.0f, 52.0f);
+        _pitRepairButton.Name = "PitRepairButton";
+        _pitRepairButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _pitRepairButton.Pressed += BuyPitRepair;
+        pitGrid.AddChild(_pitRepairButton);
+
+        _pitArmorButton = MakePixelButton("BUY ARMOR PLATING - $200", false, 200.0f, 52.0f);
+        _pitArmorButton.Name = "PitArmorButton";
+        _pitArmorButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _pitArmorButton.Pressed += BuyArmorUpgrade;
+        pitGrid.AddChild(_pitArmorButton);
+
+        _pitNitrousButton = MakePixelButton("BUY NITROUS (3x) - $150", false, 200.0f, 52.0f);
+        _pitNitrousButton.Name = "PitNitrousButton";
+        _pitNitrousButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _pitNitrousButton.Pressed += BuyNitrousUpgrade;
+        pitGrid.AddChild(_pitNitrousButton);
+
+        _pitRadarButton = MakePixelButton("BUY FARE RADAR - $150", false, 200.0f, 52.0f);
+        _pitRadarButton.Name = "PitRadarButton";
+        _pitRadarButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _pitRadarButton.Pressed += BuyRadarUpgrade;
+        pitGrid.AddChild(_pitRadarButton);
+
+        HBoxContainer actionRow = new()
+        {
+            Name = "ResultsActionRow",
+            Alignment = BoxContainer.AlignmentMode.Center
+        };
+        actionRow.AddThemeConstantOverride("separation", 12);
+        stack.AddChild(actionRow);
+
+        _resultPrimaryButton = MakePixelButton("RUN IT AGAIN", true, 310.0f, 54.0f);
         _resultPrimaryButton.Name = "ResultRestartButton";
         _resultPrimaryButton.Pressed += AdvanceOrRestartRun;
-        stack.AddChild(_resultPrimaryButton);
+        actionRow.AddChild(_resultPrimaryButton);
 
-        Button main = MakePixelButton("BACK TO MAIN", false, 380.0f, 48.0f);
+        Button main = MakePixelButton("BACK TO MAIN", false, 230.0f, 54.0f);
         main.Name = "ResultMainButton";
         main.Pressed += ExitToMainMenu;
-        stack.AddChild(main);
+        actionRow.AddChild(main);
 
         return screen;
     }
@@ -1712,58 +1669,77 @@ public partial class RetroNeonCabShell : CanvasLayer
         stack.AddThemeConstantOverride("separation", 13);
         panel.AddChild(stack);
 
-        Label title = MakeLabel("SYSTEM CONFIG", _fontBody, 40, Hex("00f0ff"), HorizontalAlignment.Center);
+        Label title = MakeLabel("SETTINGS", _fontOrbitron, 36, Hex("00f0ff"), HorizontalAlignment.Center);
         stack.AddChild(title);
 
-        Label subtitle = MakeLabel("RETRO SIMULATION ADJUSTMENTS", _fontBody, 20, Hex("ff007f"), HorizontalAlignment.Center);
-        stack.AddChild(subtitle);
+        var columns = new HBoxContainer();
+        columns.AddThemeConstantOverride("separation", 18);
+        stack.AddChild(columns);
+        var display = new VBoxContainer();
+        display.AddThemeConstantOverride("separation", 14);
+        columns.AddChild(display);
 
         HBoxContainer volumeHeader = new();
-        volumeHeader.AddChild(MakeLabel("MASTER AUDIO VOLUME", _fontBody, 24, Hex("efeff5"), HorizontalAlignment.Left));
-        _volumeLabel = MakeLabel("80%", _fontBody, 24, Hex("7bb374"), HorizontalAlignment.Right);
+        volumeHeader.AddChild(MakeLabel("MASTER AUDIO VOLUME", _fontBody, 27, Hex("efeff5"), HorizontalAlignment.Left));
+        _volumeLabel = MakeLabel("80%", _fontBody, 27, Hex("79f5fa"), HorizontalAlignment.Right);
         _volumeLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         volumeHeader.AddChild(_volumeLabel);
-        stack.AddChild(WrapDarkBox("VolumeBox", MakeSettingStack(volumeHeader, MakeVolumeSlider())));
+        display.AddChild(WrapDarkBox("VolumeBox", MakeSettingStack(volumeHeader, MakeVolumeSlider())));
 
+        var looks = new GridContainer { Name = "VisualPresets", Columns = 4 };
+        looks.AddThemeConstantOverride("h_separation", 8);
+        for (int i = 0; i < Looks.Length; i++)
+        {
+            int preset = i;
+            var button = MakePixelButton(Looks[i], _look == i, 129f, 48f);
+            button.AddThemeFontSizeOverride("font_size", 23);
+            button.Name = "Look" + Looks[i];
+            button.Pressed += () => SetVisualPreset(preset);
+            _lookButtons.Add(button);
+            looks.AddChild(button);
+        }
+        display.AddChild(WrapDarkBox("LookBox", MakeSettingStack(
+            MakeLabel("DISPLAY PRESETS", _fontBody, 27, Hex("efeff5"), HorizontalAlignment.Left), looks)));
         HBoxContainer pixelHeader = new();
-        pixelHeader.AddChild(MakeLabel("GAME PIXELATION FACTOR", _fontBody, 24, Hex("efeff5"), HorizontalAlignment.Left));
-        _pixelLabel = MakeLabel(PixelationLabel(_pixelationFactor), _fontBody, 24, Hex("ff2d7a"), HorizontalAlignment.Right);
+        pixelHeader.AddChild(MakeLabel("PIXEL SIZE", _fontBody, 27, Hex("efeff5"), HorizontalAlignment.Left));
+        _pixelLabel = MakeLabel(PixelationLabel(_pixelationFactor), _fontBody, 27, Hex("ff2d7a"), HorizontalAlignment.Right);
         _pixelLabel.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         pixelHeader.AddChild(_pixelLabel);
 
         GridContainer pixelGrid = new()
         {
             Name = "PixelationGrid",
-            Columns = 4
+            Columns = 5
         };
         pixelGrid.AddThemeConstantOverride("h_separation", 8);
         pixelGrid.AddThemeConstantOverride("v_separation", 8);
         AddPixelButton(pixelGrid, "OFF", 1);
         AddPixelButton(pixelGrid, "LOW", 2);
+        AddPixelButton(pixelGrid, "3X", 3);
         AddPixelButton(pixelGrid, "MID", 4);
         AddPixelButton(pixelGrid, "MAX", 8);
-        stack.AddChild(WrapDarkBox("PixelationBox", MakeSettingStack(pixelHeader, pixelGrid)));
+        display.AddChild(WrapDarkBox("PixelationBox", MakeSettingStack(pixelHeader, pixelGrid)));
 
         GridContainer toggles = new()
         {
             Name = "MonitorToggles",
-            Columns = 2
+            Columns = 3
         };
         toggles.AddThemeConstantOverride("h_separation", 12);
         toggles.AddThemeConstantOverride("v_separation", 12);
-        _crtButton = AddToggleBox(toggles, "CRT BULGE FILTER", () => SetCrtEnabled(!_crtEnabled));
+        _crtButton = AddToggleBox(toggles, "CRT ZOOM", () => SetCrtEnabled(!_crtEnabled));
         _scanlineButton = AddToggleBox(toggles, "SCANLINE GRID", () => SetScanlinesEnabled(!_scanlinesEnabled));
-        _reducedMotionButton = AddToggleBox(toggles, "REDUCED MOTION", () => SetReducedMotion(!_reducedMotion));
-        stack.AddChild(toggles);
+        _reducedMotionButton = AddToggleBox(toggles, "MOTION", () => SetReducedMotion(!_reducedMotion));
+        display.AddChild(toggles);
 
         HBoxContainer controlsHeader = new();
         controlsHeader.AddChild(MakeLabel("CONTROLS", _fontBody, 24, Hex("efeff5"), HorizontalAlignment.Left));
-        stack.AddChild(WrapDarkBox("ControlsBox", MakeSettingStack(controlsHeader, BuildControlsSection())));
+        columns.AddChild(WrapDarkBox("ControlsBox", MakeSettingStack(controlsHeader, BuildControlsSection())));
 
         Button save = MakePixelButton("SAVE AND APPLY", true, 430.0f, 52.0f);
         save.Name = "SaveApplyButton";
         save.Pressed += SaveAndApplySettings;
-        stack.AddChild(save);
+        display.AddChild(save);
 
         return screen;
     }
@@ -1788,7 +1764,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         stack.AddThemeConstantOverride("separation", 14);
         panel.AddChild(stack);
 
-        Label title = MakeLabel("CAB CREW", _fontBody, 42, Hex("ff007f"), HorizontalAlignment.Center);
+        Label title = MakeLabel("CAB CREW", _fontOrbitron, 36, Hex("ff007f"), HorizontalAlignment.Center);
         stack.AddChild(title);
 
         VBoxContainer crew = new()
@@ -1797,13 +1773,10 @@ public partial class RetroNeonCabShell : CanvasLayer
             Alignment = BoxContainer.AlignmentMode.Center
         };
         crew.AddThemeConstantOverride("separation", 12);
-        AddCredit(crew, "GAME DIRECTOR", "Pixel Taxi Driver");
-        AddCredit(crew, "UI DESIGNER", "Synthwave Artist");
         AddCredit(crew, "MUSIC & SYNTH", "Original PAIN TAXI soundtrack");
         AddCredit(crew, "SOUND EFFECTS", "Kenney • rubberduck • OpenGameArt contributors");
         AddCredit(crew, "TIRE SKID", "audible-edge (Tom Haigh), CC BY 3.0");
         AddCredit(crew, "CROWN VICTORIA TAXI", "Crown Victoria Taxi 2.0 by MAC2001, CC BY 3.0");
-        AddCredit(crew, "SPECIAL THANKS", "Based on Retro 80's Mood Board Assets");
         // The crew list sits directly in the panel: the panel is already the scroll viewport,
         // and a nested scroller clipped the list and added a stray horizontal bar.
         stack.AddChild(WrapDarkBox("CreditsListBox", crew));
@@ -1822,7 +1795,11 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
 
         _currentScreen = screen;
+        UpdatePixelWorld();
+        SetCrtEnabled(_crtEnabled);
 
+        if (_mainMenuScreen.Visible && screen != ShellScreen.Main)
+            _menuCab.ReleasePreview();
         _mainMenuScreen.Visible = screen == ShellScreen.Main;
         _multiplayerScreen.Visible = screen == ShellScreen.Multiplayer;
         _gameplayScreen.Visible = screen == ShellScreen.Gameplay || screen == ShellScreen.Paused || (screen == ShellScreen.Settings && _previousScreen == ShellScreen.Paused);
@@ -1832,7 +1809,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _resultsScreen.Visible = screen == ShellScreen.Results;
         _crownGarageScreen.Visible = screen == ShellScreen.CrownGarage;
         if (_scanlineOverlay != null)
-            _scanlineOverlay.Visible = _scanlinesEnabled && screen != ShellScreen.CrownGarage;
+            _scanlineOverlay.Visible = _scanlinesEnabled && screen == ShellScreen.Gameplay;
         _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits;
 
         bool gameplayAudio = screen == ShellScreen.Gameplay ||
@@ -1846,7 +1823,9 @@ public partial class RetroNeonCabShell : CanvasLayer
                 : gameplayAudio
                     ? AudioManager.MusicContext.Gameplay
                     : screen == ShellScreen.Results
-                        ? AudioManager.MusicContext.Results
+                        ? TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Intermission
+                            ? AudioManager.MusicContext.Results
+                            : AudioManager.MusicContext.RadioDontCloseYet
                         : AudioManager.MusicContext.Menu;
             AudioManager.Instance.SetMusicContext(musicContext);
         }
@@ -1870,7 +1849,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         else if (screen == ShellScreen.Credits)
             FocusFirstButton(_creditsScreen);
         else if (screen == ShellScreen.Results)
-            FocusFirstButton(_resultsScreen);
+            _resultPrimaryButton.GrabFocus();
         else if (screen == ShellScreen.CrownGarage)
         {
             RefreshCrownGarage();
@@ -1878,154 +1857,155 @@ public partial class RetroNeonCabShell : CanvasLayer
         }
     }
 
+    private void ResetRunHud()
+    {
+        _cachedScore = _cachedMult = _cachedHealth = _cachedBoostPct = _cachedDist = _cachedMph = int.MinValue;
+        _cachedCountdownSec = _cachedTimerSec = _cachedRank = _cachedRankTotal = int.MinValue;
+        _cachedObjectiveDistance = int.MinValue;
+        _cachedObjectiveSearching = false;
+        _cachedErState = (EndlessRoadMode.RunState)(-1);
+        _roadStatus = null;
+        _cachedShift = _cachedQuota = _cachedEarnings = _cachedRivals = -1;
+        _slipstream.SetActive(false);
+        _panicBar.Visible = OnHighway;
+        if (OnHighway)
+            ((StyleBoxFlat)_panicBar.GetThemeStylebox("fill")).BgColor = Hex("00f0ff");
+        _timerLabel.GetParent<Control>().Visible = !OnHighway;
+        _weaponLabel.GetParent<Control>().Visible = !OnHighway;
+        _rankLabel.GetParent<Control>().Visible = !OnHighway;
+        _timerLabel.AddThemeColorOverride("font_color", Colors.White);
+        _checkpointLabel.AddThemeColorOverride("font_color", Colors.White);
+        _cachedObjectiveColor = new Color(-1, -1, -1);
+        _activePromptKind = KartPrompt.None;
+        _wasBoarding = _wasRepairInProgress = false;
+        _goLabelAlpha = 0;
+        _lastFareReceiptSeen = _kart?.LastFarePayoutMs ?? 0;
+        _lastPassengerSpeechMs = 0;
+        _lastPassengerSpeechText = string.Empty;
+        _speechTween?.Kill();
+        _speechTween = null;
+        _rewardTime = 1.6f;
+        _floatingCashLabel.Visible = _passengerSpeechPanel.Visible = _stopLabel.Visible = _countdownLabel.Visible = false;
+    }
+
     private void UpdateGameplayStats(float speedMetersPerSecond)
     {
-        // Endless Road HUD — takes precedence when active.
-        var erMode = EndlessRoadMode.Instance;
-        if (_endlessRoadActive && erMode != null)
+        int mph = Mathf.RoundToInt(speedMetersPerSecond * 2.23694f);
+        if (mph != _cachedMph)
         {
-            int mphER = Mathf.RoundToInt(erMode.CurrentSpeedMps * 2.23694f);
+            _cachedMph = mph;
+            _speedometer.CurrentSpeed = mph;
+            _speedometer.QueueRedraw();
+        }
+
+        if (OnHighway)
+        {
+            var erMode = EndlessRoadMode.Instance;
+            _slipstream.SetActive(erMode.IsBoosting && !_reducedMotion);
             int scoreER = erMode.Score;
             int multER = erMode.Multiplier;
             int healthER = Mathf.RoundToInt(erMode.Health);
-            int boostPctER = Mathf.RoundToInt(erMode.Boost * 100);
+            int boostPctER = erMode.BoostPercent;
             int distER = Mathf.RoundToInt(erMode.DistanceMeters);
             var erState = erMode.State;
-
-            // The labels below refresh the caches, so keep the prior values to compare against.
-            int prevMph = _cachedMph;
-            int prevMult = _cachedMult;
-            int prevHealth = _cachedHealth;
-            int prevBoostPct = _cachedBoostPct;
 
             if (_scoreLabel != null && (scoreER != _cachedScore || multER != _cachedMult))
             {
                 _cachedScore = scoreER;
                 _cachedMult = multER;
-                _scoreLabel.Text = multER > 1 ? $"SCORE: {scoreER}  x{multER}" : $"SCORE: {scoreER}";
+                _scoreLabel.Text = multER > 1 ? $"{scoreER:N0}  ×{multER}" : $"{scoreER:N0} PTS";
             }
-            if (_boostLabel != null && (healthER != _cachedHealth || boostPctER != _cachedBoostPct))
+            if (healthER != _cachedHealth)
             {
                 _cachedHealth = healthER;
+                _healthLabel.Text = $"HP {healthER}%";
+            }
+            if (boostPctER != _cachedBoostPct)
+            {
                 _cachedBoostPct = boostPctER;
-                _boostLabel.Text = $"HP: {healthER}%  BOOST: {boostPctER}%";
+                _panicBar.Value = boostPctER;
             }
-            if (_speedometer != null && mphER != _cachedMph)
+            if (erState != _cachedErState)
+                _countdownLabel.Visible = erState == EndlessRoadMode.RunState.Countdown;
+            if (erState == EndlessRoadMode.RunState.Countdown)
             {
-                _cachedMph = mphER;
-                _speedometer.CurrentSpeed = mphER;
-                _speedometer.QueueRedraw();
-            }
-            if (_timerLabel != null)
-            {
-                if (erState == EndlessRoadMode.RunState.Countdown)
+                int cd = Mathf.Max(1, Mathf.CeilToInt(erMode.CountdownRemaining));
+                if (cd != _cachedCountdownSec)
                 {
-                    int cd = Mathf.Max(1, Mathf.CeilToInt(erMode.CountdownSeconds - 0.0f));
-                    if (cd != _cachedCountdownSec || erState != _cachedErState)
-                    {
-                        _cachedCountdownSec = cd;
-                        _timerLabel.Text = $"START: {cd}";
-                    }
-                }
-                else if (erState == EndlessRoadMode.RunState.Running)
-                {
-                    if (distER != _cachedDist || erState != _cachedErState)
-                    {
-                        _cachedDist = distER;
-                        _timerLabel.Text = $"DIST: {distER:N0} m";
-                    }
-                }
-                else if (erState == EndlessRoadMode.RunState.ImpactRecovery)
-                {
-                    if (erState != _cachedErState)
-                        _timerLabel.Text = "HIT!";
-                }
-                else if (erState == EndlessRoadMode.RunState.GameOver)
-                {
-                    if (erState != _cachedErState)
-                        _timerLabel.Text = "WRECKED";
-                }
-                else
-                {
-                    if (distER != _cachedDist || erState != _cachedErState)
-                    {
-                        _cachedDist = distER;
-                        _timerLabel.Text = $"DIST: {distER:N0} m";
-                    }
+                    _cachedCountdownSec = cd;
+                    _countdownLabel.Text = cd.ToString();
+                    _checkpointLabel.Text = erMode.RunSeed == DailyRunSeed() ? "DAILY ROAD" : "ENDLESS ROAD";
                 }
             }
-            if (_rankLabel != null && (mphER != prevMph || distER != _cachedDist || erState != _cachedErState))
+            else if (distER != _cachedDist || erState != _cachedErState)
             {
-                _rankLabel.Text = erState == EndlessRoadMode.RunState.Running ? $"SPEED: {mphER} MPH" : $"BEST: {distER:N0} m";
+                _cachedDist = distER;
+                _checkpointLabel.Text = $"{distER:N0} m";
             }
-            if (_checkpointLabel != null && erState != _cachedErState)
+
+            int rivals = EndlessRoadRivalDirector.Instance?.RivalCount ?? 0;
+            if (rivals != _cachedRivals)
             {
-                _checkpointLabel.Text = erState == EndlessRoadMode.RunState.Running ? "ENDLESS ROAD" : erState.ToString().ToUpperInvariant();
+                _cachedRivals = rivals;
+                _rankLabel.GetParent<Control>().Visible = rivals > 0;
+                _rankLabel.Text = rivals == 1 ? "1 RIVAL" : $"{rivals} RIVALS";
             }
-            if (_objectiveLabel != null && ((boostPctER > 5) != (prevBoostPct > 5)))
+            if (erMode.BoostReady != _cachedBoostReady || erState != _cachedErState)
             {
-                _objectiveLabel.Text = boostPctER > 5
-                    ? $"{InputBindings.DescribeAction("boost")}: BOOST  •  {InputBindings.DescribeAction("move_backward")}: BRAKE  •  {InputBindings.DescribeAction("drift")}: DRIFT"
-                    : "BOOST EMPTY — DRAFT & NEAR-MISS TO RECHARGE";
+                _cachedBoostReady = erMode.BoostReady;
+                _shiftTag.Text = !_cachedBoostReady ? "DRAFT OR NEAR MISS TO REFILL"
+                    : $"[{InputBindings.DescribeAction("boost")}] BOOST    [{InputBindings.DescribeAction("drift")}] DRIFT";
             }
-            if (_driftMetersLabel != null && multER != prevMult)
+            string status = erState switch
             {
-                _driftMetersLabel.Text = $"MULTI x{multER}";
-            }
-            if (_statusLabel != null && (healthER != prevHealth || erState != _cachedErState))
+                EndlessRoadMode.RunState.Countdown => "HOLD YOUR LANE",
+                EndlessRoadMode.RunState.GameOver => "WRECKED",
+                EndlessRoadMode.RunState.ImpactRecovery => "IMPACT",
+                _ when healthER <= 30 => "HP CRITICAL",
+                _ when erMode.IsBoosting => "BOOSTING",
+                _ when EndlessRoadScoreSystem.Instance?.IsDrafting == true => "DRAFTING",
+                _ when _kart?.CurrentDriftPhase == Kart.DriftPhase.Holding => "DRIFTING",
+                _ when boostPctER >= 100 => "BOOST READY",
+                _ => "DRAFT FOR BOOST"
+            };
+            if (status != _roadStatus)
             {
-                bool critical = healthER <= 30;
-                _statusLabel.Text = erState == EndlessRoadMode.RunState.GameOver ? "STATUS: WRECKED" : critical ? "STATUS: CRITICAL" : "STATUS: RUNNING";
-                _statusLabel.AddThemeColorOverride("font_color", erState == EndlessRoadMode.RunState.GameOver ? Hex("ff0055") : critical ? Hex("f5c451") : Hex("00f0ff"));
-            }
-            if (_panicBar != null && healthER != prevHealth)
-            {
-                _panicBar.Visible = true;
-                _panicBar.Value = healthER;
-                Color c = new Color(1, 0, 0).Lerp(new Color(0, 1, 0), healthER / 100.0f);
-                if (_panicBar.HasThemeStyleboxOverride("fill"))
-                {
-                    var fill = _panicBar.GetThemeStylebox("fill") as StyleBoxFlat;
-                    if (fill != null) fill.BgColor = c;
-                }
+                _roadStatus = status;
+                _statusLabel.Text = status;
+                _statusLabel.AddThemeColorOverride("font_color", healthER <= 30 ? Hex("f5c451") : Hex("00f0ff"));
             }
             _cachedErState = erState;
 
-            // The endless HUD owns the checkpoint and objective copy for this run. The taxi
-            // indicator would overwrite it with fare text, so only its arrow is cleared here.
-            if (_objectiveDirectionLabel != null)
-                _objectiveDirectionLabel.Visible = false;
-            // Show the stop/go prompt only via our own health/impact path; suppress fare STOP spam.
-            if (erMode.State == EndlessRoadMode.RunState.GameOver && _currentScreen != ShellScreen.Results)
-            {
-                ShowEndlessResults();
-            }
-            RenderActiveKartPrompt();
             return;
         }
-
-        int mph = Mathf.RoundToInt(speedMetersPerSecond * 2.23694f);
 
         int peerId = IsNetworked() ? Multiplayer.GetUniqueId() : 1;
         int cash = GameManager.Instance != null ? GameManager.Instance.GetPlayerMoney(peerId) : 0;
         int health = GameManager.Instance != null ? GameManager.Instance.GetPlayerHealth(peerId) : 100;
         TaxiMode mode = TaxiMode.Instance;
 
+        if (mode != null)
+        {
+            int earned = mode.GetScore(peerId);
+            if (mode.ShiftNumber != _cachedShift || mode.CurrentCashQuota != _cachedQuota || earned != _cachedEarnings)
+            {
+                _cachedShift = mode.ShiftNumber;
+                _cachedQuota = mode.CurrentCashQuota;
+                _cachedEarnings = earned;
+                _shiftTag.Text = mode.EndlessRunActive
+                    ? $"SHIFT {_cachedShift}  //  QUOTA  ${earned} / ${_cachedQuota}"
+                    : $"TARGET  ${_cachedQuota}";
+            }
+        }
         if (_scoreLabel != null && cash != _cachedScore)
         {
             _cachedScore = cash;
-            _scoreLabel.Text = $"CASH: ${cash}";
+            _scoreLabel.Text = $"${cash:N0}";
         }
-        if (_boostLabel != null && health != _cachedHealth)
+        if (_healthLabel != null && health != _cachedHealth)
         {
             _cachedHealth = health;
-            _boostLabel.Text = $"HP: {health}%";
-        }
-        if (_speedometer != null && mph != _cachedMph)
-        {
-            _cachedMph = mph;
-            _speedometer.CurrentSpeed = mph;
-            _speedometer.QueueRedraw();
+            _healthLabel.Text = $"HP {health}%";
         }
         if (_timerLabel != null && mode != null)
         {
@@ -2035,7 +2015,7 @@ public partial class RetroNeonCabShell : CanvasLayer
                 if (cd != _cachedCountdownSec)
                 {
                     _cachedCountdownSec = cd;
-                    _timerLabel.Text = $"START: {cd}";
+                    _timerLabel.Text = $"START {cd}";
                 }
             }
             else if (mode.Phase == TaxiMode.MatchPhase.Active)
@@ -2046,7 +2026,7 @@ public partial class RetroNeonCabShell : CanvasLayer
                     _cachedTimerSec = totalSeconds;
                     int minutes = totalSeconds / 60;
                     int seconds = totalSeconds % 60;
-                    _timerLabel.Text = $"TIME: {minutes:00}:{seconds:00}";
+                    _timerLabel.Text = $"{minutes:00}:{seconds:00}";
                 }
 
                 if (totalSeconds <= 30 && totalSeconds > 0)
@@ -2084,13 +2064,14 @@ public partial class RetroNeonCabShell : CanvasLayer
             {
                 _cachedRank = rank;
                 _cachedRankTotal = total;
-                _rankLabel.Text = $"RANK: {rank}/{total}";
+                _rankLabel.Text = $"RANK {rank}/{total}";
             }
         }
 
         if (_weaponLabel != null)
         {
             var currentWeapon = GameManager.Instance?.GetPlayerWeapon(peerId);
+            bool hasGear = true;
             if (currentWeapon != null && !currentWeapon.IsDepleted)
             {
                 string wName = currentWeapon.Class == GameManager.WeaponClass.Rocket ? "ROCKET" : "ASSAULT";
@@ -2114,167 +2095,44 @@ public partial class RetroNeonCabShell : CanvasLayer
                 }
                 else
                 {
-                    _weaponLabel.Text = "WEAPON: NONE";
-                    _weaponLabel.AddThemeColorOverride("font_color", Colors.White);
+                    hasGear = false;
                 }
             }
+            _weaponLabel.GetParent<Control>().Visible = hasGear;
         }
 
         if (_kart != null && GodotObject.IsInstanceValid(_kart))
         {
-            bool isBoarding = _kart.BoardingProgress > 0.0f;
-            if (_wasBoarding && !isBoarding && _kart.ActivePassenger.HasValue)
-            {
-                // Boarding just completed — kick the GO fade.
-                RequestKartPrompt(KartPrompt.Go, new Color(0.0f, 1.0f, 0.0f), ">> GO <<");
-            }
-            _wasBoarding = isBoarding;
-
-            // Clear any stale prompt state from the previous frame so each
-            // subsystem can re-register its own. Subsystems below call
-            // RequestKartPrompt with their desired priority.
             _activePromptKind = KartPrompt.None;
+            bool boarding = _kart.BoardingProgress > 0;
+            if (_wasBoarding && !boarding && _kart.ActivePassenger.HasValue)
+                _goLabelAlpha = 1.0f;
+            _wasBoarding = boarding;
 
-            if (_kart.ActivePassenger.HasValue)
+            UpdateObjectiveIndicator(mode);
+            ApplyFarePresentation(mode, peerId);
+            UpdateRepairKartPrompt();
+            if (_goLabelAlpha > 0 && _activePromptKind == KartPrompt.None)
             {
-                if (_goLabelAlpha > 0.0f)
-                {
-                    RequestKartPrompt(KartPrompt.Go, new Color(0.0f, 1.0f, 0.0f, _goLabelAlpha), ">> GO <<");
-                    if (_kart.LinearVelocity.Length() > 2.0f)
-                        _goLabelAlpha -= (float)GetProcessDeltaTime() * 1.5f;
-                }
-
-                var passenger = _kart.ActivePassenger.Value;
-                int panic = Mathf.RoundToInt(_kart.PanicMeter);
-                Vector3 destination = mode?.GetPlayerDestination(peerId) ?? Vector3.Zero;
-                if (destination == Vector3.Zero && mode != null)
-                    destination = mode.ActiveDestination;
-                int distance = destination == Vector3.Zero ? 0 : Mathf.RoundToInt(_kart.GlobalPosition.DistanceTo(destination));
-
-                if (_checkpointLabel != null)
-                {
-                    float settle = mode?.GetDropoffSettleProgress(peerId) ?? 0.0f;
-                    _checkpointLabel.Text = settle > 0.0f
-                        ? $"BRAKE / ALIGN  {Mathf.RoundToInt(settle * 100.0f)}%"
-                        : $"DROPOFF: {distance}m";
-                }
-                if (_objectiveLabel != null)
-                    _objectiveLabel.Text = _kart.CurrentDriftPhase == Kart.DriftPhase.Holding
-                        ? $"STYLE CHARGE  {Mathf.RoundToInt(_kart.DriftCharge / _kart.DriftMaxChargeTime * 100.0f)}%"
-                        : "DELIVER THE FARE  //  KEEP PANIC BELOW 100%";
-
-                if (_driftMetersLabel != null)
-                {
-                    string distStr = passenger.Distance.ToString().ToUpperInvariant();
-                    string wealthStr = new string('$', (int)passenger.Wealth + 1);
-                    _driftMetersLabel.Text = $"FARE: {distStr} ({wealthStr})";
-                }
-
-                if (_statusLabel != null)
-                {
-                    _statusLabel.Text = panic >= 75 ? "STATUS: CRITICAL" : panic >= 50 ? "STATUS: UNEASY" : "STATUS: HIRED";
-                    _statusLabel.AddThemeColorOverride("font_color", panic >= 75 ? Hex("ff0055") : panic >= 50 ? Hex("f5c451") : Hex("00f0ff"));
-                }
-
-                if (_panicBar != null)
-                {
-                    _panicBar.Visible = true;
-                    _panicBar.Value = _kart.PanicMeter;
-                    Color panicColor = new Color(0, 1, 0).Lerp(new Color(1, 0, 0), _kart.PanicMeter / 100.0f);
-                    if (_panicBar.HasThemeStyleboxOverride("fill"))
-                    {
-                        var fillStyle = _panicBar.GetThemeStylebox("fill") as StyleBoxFlat;
-                        if (fillStyle != null)
-                        {
-                            fillStyle.BgColor = panicColor;
-                        }
-                    }
-                }
+                RequestKartPrompt(KartPrompt.Go, new Color(0.2f, 1f, 0.55f, _goLabelAlpha), ">> GO <<");
+                _goLabelAlpha -= (float)GetProcessDeltaTime() * 1.2f;
             }
+            else
+                _goLabelAlpha = 0;
 
             if (_kart.LastFarePayoutMs > _lastFareReceiptSeen)
             {
                 _lastFareReceiptSeen = _kart.LastFarePayoutMs;
                 var payout = _kart.LastFarePayout;
-                TriggerFloatingCash($"+${payout.FinalPayout} FARE PAID!", Hex("00ff88"));
-
-                string comment = payout.PanicDeduction > 0
-                    ? "PHEW! GLAD TO SURVIVE!"
-                    : payout.StyleTip > 0
-                        ? "5 STARS! KEEP THE CHANGE!"
-                        : "5 STARS! OUTSTANDING!";
-                TriggerPassengerSpeech(comment, Hex("f5c451"));
-
-                if (_stopLabel != null)
-                {
-                    _stopLabel.Visible = true;
-                    _stopLabel.Text = $"PAID ${payout.FinalPayout}  //  BASE ${payout.BaseFare}  +STYLE ${payout.StyleTip}  -PANIC ${payout.PanicDeduction}";
-                    _stopLabel.Modulate = Hex("f5c451");
-                    var receiptTween = CreateTween();
-                    receiptTween.TweenInterval(2.2f);
-                    receiptTween.TweenProperty(_stopLabel, "modulate:a", 0.0f, 0.35f);
-                    receiptTween.TweenCallback(Callable.From(() => _stopLabel.Visible = false));
-                }
+                ShowReward($"+${payout.FinalPayout} FARE PAID!", Hex("00ff88"));
+                string receipt = $"BASE ${payout.BaseFare}";
+                if (payout.CleanDrivingBonus > 0) receipt += $"   CLEAN +${payout.CleanDrivingBonus}";
+                if (payout.StyleTip > 0) receipt += $"   STYLE +${payout.StyleTip}";
+                if (payout.PanicDeduction > 0) receipt += $"   PANIC -${payout.PanicDeduction}";
+                ShowSpeech(receipt, Hex("f5c451"), true);
             }
-            else
-            {
-                if (_checkpointLabel != null)
-                {
-                    Vector3 pickup = mode?.GetNearestPickupPosition(_kart.GlobalPosition) ?? Vector3.Zero;
-                    int distance = pickup == Vector3.Zero ? 0 : Mathf.RoundToInt(_kart.GlobalPosition.DistanceTo(pickup));
-                    _checkpointLabel.Text = pickup == Vector3.Zero ? "FARE: SEARCHING..." : $"PICKUP: {distance}m";
-
-                    if (distance > 0 && distance <= 5 && _kart.LinearVelocity.Length() >= 0.8f && _kart.BoardingProgress == 0.0f)
-                    {
-                        Color flashTint = AccessibilitySettings.ReducedMotion ? Hex("ff0055") : (Time.GetTicksMsec() % 500 < 250) ? Colors.White : Hex("ff0055");
-                        RequestKartPrompt(KartPrompt.Stop, flashTint, ">> STOP <<");
-                    }
-                }
-
-                if (_objectiveLabel != null && mode != null)
-                    _objectiveLabel.Text = mode.EndlessRunActive
-                        ? $"SHIFT {mode.ShiftNumber}  //  QUOTA ${mode.CurrentCashQuota}"
-                        : $"EARN ${mode.WinningCashTarget}  //  STOP IN A GLOWING PICKUP ZONE";
-
-                if (_driftMetersLabel != null)
-                    _driftMetersLabel.Text = "NO PASSENGER";
-
-                if (_statusLabel != null)
-                {
-                    if (_kart.BoardingProgress > 0.0f)
-                    {
-                        int boardingPercent = Mathf.RoundToInt(_kart.BoardingProgress * 100.0f);
-                        _statusLabel.Text = $"LOADING: {boardingPercent}%";
-                        _statusLabel.AddThemeColorOverride("font_color", Hex("f5c451"));
-
-                        Color waitTint = AccessibilitySettings.ReducedMotion ? Hex("f5c451") : (Time.GetTicksMsec() % 500 < 250) ? Colors.White : Hex("f5c451");
-                        RequestKartPrompt(KartPrompt.Wait, waitTint, ">> WAIT <<");
-                    }
-                    else
-                    {
-                        _statusLabel.Text = "STATUS: VACANT";
-                        _statusLabel.AddThemeColorOverride("font_color", Hex("00ff00"));
-                    }
-                }
-                
-                if (_panicBar != null)
-                {
-                    _panicBar.Visible = false;
-                }
-            }
+            RenderActiveKartPrompt();
         }
-        else
-        {
-            if (_checkpointLabel != null && !IsNetworked())
-                _checkpointLabel.Text = "CHECKPOINT: --";
-            if (_driftMetersLabel != null)
-                _driftMetersLabel.Text = $"{Mathf.RoundToInt((float)_driftMeters):N0}m";
-        }
-
-        UpdateObjectiveIndicator(mode);
-        ApplyFarePresentation(mode, peerId);
-        UpdateRepairKartPrompt();
-        RenderActiveKartPrompt();
     }
 
     private void UpdateObjectiveIndicator(TaxiMode mode)
@@ -2294,15 +2152,24 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
         }
 
-        bool dropoff = target.Kind == TaxiMode.ObjectiveKind.Dropoff;
         int distanceInt = Mathf.RoundToInt(target.Distance);
-        if (_cachedObjectiveSearching || dropoff != _cachedObjectiveDropoff || distanceInt != _cachedObjectiveDistance)
+        if (_cachedObjectiveSearching || target.Kind != _cachedObjectiveKind || distanceInt != _cachedObjectiveDistance)
         {
             _cachedObjectiveSearching = false;
-            _cachedObjectiveDropoff = dropoff;
+            _cachedObjectiveKind = target.Kind;
             _cachedObjectiveDistance = distanceInt;
-            _checkpointLabel.Text = $"{(dropoff ? "DROPOFF" : "PICKUP")}: {distanceInt}m";
+            string prefix = target.Kind switch
+            {
+                TaxiMode.ObjectiveKind.Dropoff => "DROPOFF",
+                TaxiMode.ObjectiveKind.Repair => "REPAIR",
+                _ => "PICKUP"
+            };
+            _checkpointLabel.Text = $"{prefix}: {distanceInt}m";
         }
+
+        if (target.Kind == TaxiMode.ObjectiveKind.Pickup && target.Distance <= 5f &&
+            _kart.BoardingProgress <= 0 && _kart.LinearVelocity.LengthSquared() >= 0.64f)
+            RequestKartPrompt(KartPrompt.Stop, Hex("ff4567"), ">> STOP <<");
 
         Color targetColor = target.Color;
         if (target.Distance <= 45.0f && target.Distance > 0.0f)
@@ -2327,7 +2194,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         Vector3 forward = -camera.GlobalTransform.Basis.Z;
         forward.Y = 0.0f;
         if (toTarget.LengthSquared() > 0.001f && forward.LengthSquared() > 0.001f)
-            _objectiveDirectionLabel.Rotation = forward.Normalized().SignedAngleTo(toTarget.Normalized(), Vector3.Up);
+            _objectiveDirectionLabel.Rotation = -forward.SignedAngleTo(toTarget, Vector3.Up);
     }
 
     private void ApplyFarePresentation(TaxiMode mode, int peerId)
@@ -2349,23 +2216,35 @@ public partial class RetroNeonCabShell : CanvasLayer
             case FareHudState.Boarding:
                 _statusLabel.Text = $"STATUS: BOARDING {Mathf.RoundToInt(_kart.BoardingProgress * 100.0f)}%";
                 _statusLabel.AddThemeColorOverride("font_color", Hex("f5c451"));
-                _checkpointLabel.Text = "PICKUP: HOLD POSITION";
+                RequestKartPrompt(KartPrompt.Wait, Hex("f5c451"), ">> WAIT <<");
+                _cachedObjectiveDistance = int.MinValue;
+                _objectiveDirectionLabel.Visible = false;
+                _checkpointLabel.Text = "HOLD POSITION";
                 if (_panicBar != null) _panicBar.Visible = false;
                 break;
             case FareHudState.Settling:
                 _statusLabel.Text = $"STATUS: SETTLING {Mathf.RoundToInt(settle * 100.0f)}%";
                 _statusLabel.AddThemeColorOverride("font_color", Hex("f5c451"));
-                _checkpointLabel.Text = $"DROPOFF: SETTLE {Mathf.RoundToInt(settle * 100.0f)}%";
+                _cachedObjectiveDistance = int.MinValue;
+                _objectiveDirectionLabel.Visible = false;
+                _checkpointLabel.Text = "DROPOFF: HOLD";
                 if (_panicBar != null) _panicBar.Visible = true;
                 break;
             case FareHudState.Hired:
                 int panic = Mathf.RoundToInt(_kart.PanicMeter);
-                _statusLabel.Text = panic >= 75 ? "STATUS: CRITICAL" : panic >= 50 ? "STATUS: UNEASY" : "STATUS: HIRED";
+                _statusLabel.Text = panic >= 75 ? "PANIC: CRITICAL" : panic >= 50 ? "PANIC: HIGH"
+                    : _kart.ActivePassenger.Value.Archetype switch
+                    {
+                        GameManager.CustomerArchetype.VIP => "VIP  //  KEEP IT SMOOTH",
+                        GameManager.CustomerArchetype.ThrillSeeker => "THRILL SEEKER  //  2X TIPS",
+                        _ => "PASSENGER PANIC"
+                    };
                 _statusLabel.AddThemeColorOverride("font_color", panic >= 75 ? Hex("ff0055") : panic >= 50 ? Hex("f5c451") : Hex("00f0ff"));
                 if (_panicBar != null) _panicBar.Visible = true;
                 break;
             default:
-                _statusLabel.Text = "STATUS: VACANT";
+                _statusLabel.Text = !_cachedObjectiveSearching && _cachedObjectiveKind == TaxiMode.ObjectiveKind.Repair
+                    ? "REPAIR TO GET FARES" : "STOP IN PICKUP ZONE";
                 _statusLabel.AddThemeColorOverride("font_color", Hex("00ff00"));
                 if (_panicBar != null) _panicBar.Visible = false;
                 break;
@@ -2374,6 +2253,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_kart.ActivePassenger.HasValue)
         {
             int panic = Mathf.RoundToInt(_kart.PanicMeter);
+            _panicBar.Value = panic;
+            var fill = (StyleBoxFlat)_panicBar.GetThemeStylebox("fill");
+            fill.BgColor = panic >= 75 ? Hex("ff0055") : panic >= 50 ? Hex("f5c451") : Hex("00ff88");
             if (panic >= 82)
                 TriggerPassengerSpeech("WATCH THE CURB!", Hex("ff0055"));
             else if (_kart.DriftAmount >= 0.65f && _kart.LinearVelocity.Length() > 10.0f)
@@ -2381,52 +2263,79 @@ public partial class RetroNeonCabShell : CanvasLayer
             else if (_kart.LinearVelocity.Length() >= 28.0f)
                 TriggerPassengerSpeech("STEP ON IT!", Hex("fcd34d"));
         }
-        else if (_kart.BoardingProgress >= 0.95f)
-        {
-            TriggerPassengerSpeech("DOWNTOWN ASAP!", Hex("00ff88"));
-        }
     }
 
     public void TriggerFloatingCash(string text, Color color)
+    {
+        ShowReward(text, color);
+        AudioManager.Instance?.PlayLocal(AudioManager.Cue.Cash, -2.0f, 1.05f);
+    }
+
+    // Fare completion already plays the cash cue on the kart.
+    private void ShowReward(string text, Color color)
     {
         if (_floatingCashLabel == null) return;
         _floatingCashLabel.Text = text;
         _floatingCashLabel.Modulate = color;
         _floatingCashLabel.Visible = true;
-        _floatingCashLabel.Scale = new Vector2(0.5f, 0.5f);
-        _floatingCashLabel.Position = new Vector2(960.0f - 250.0f, 620.0f);
-
-        AudioManager.Instance?.PlayLocal(AudioManager.Cue.Cash, -2.0f, 1.05f);
-
-        var tween = CreateTween();
-        tween.SetParallel(true);
-        tween.TweenProperty(_floatingCashLabel, "scale", Vector2.One, 0.18f).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(_floatingCashLabel, "position:y", 520.0f, 1.6f).SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(_floatingCashLabel, "modulate:a", 0.0f, 0.5f).SetDelay(1.1f);
-        tween.Chain().TweenCallback(Callable.From(() => { _floatingCashLabel.Visible = false; }));
+        _rewardTime = 0;
+        AnimateReward(0);
     }
 
-    public void TriggerPassengerSpeech(string text, Color color)
+    // The label has one animation clock. A second reward restarts it, so an
+    // older tween can no longer hide a newer reward in a chain of takedowns.
+    private void AnimateReward(float delta)
+    {
+        _rewardTime += delta;
+        if (_rewardTime >= 1.6f)
+        {
+            _floatingCashLabel.Visible = false;
+            return;
+        }
+        float t = Mathf.Min(_rewardTime / .18f, 1f) - 1f;
+        _floatingCashLabel.Scale = AccessibilitySettings.ReducedMotion ? Vector2.One : Vector2.One * (1f + .5f * t * t * (2.70158f * t + 1.70158f));
+        float rise = AccessibilitySettings.ReducedMotion ? 0f : 1f - _rewardTime / 1.6f;
+        _floatingCashLabel.Position = GetViewport().GetVisibleRect().Size * .5f +
+            new Vector2(-340f, -215f + 65f * rise * rise);
+        if (_rewardTime > 1.1f)
+        {
+            Color tint = _floatingCashLabel.Modulate;
+            tint.A = (1.6f - _rewardTime) * 2f;
+            _floatingCashLabel.Modulate = tint;
+        }
+    }
+
+    public void TriggerPassengerSpeech(string text, Color color) => ShowSpeech(text, color, false);
+
+    private void ShowSpeech(string text, Color color, bool receipt)
     {
         if (_passengerSpeechPanel == null || _passengerSpeechLabel == null) return;
         ulong now = Time.GetTicksMsec();
-        if (now - _lastPassengerSpeechMs < 2500) return;
+        if (!receipt && _lastPassengerSpeechMs != 0 && now - _lastPassengerSpeechMs < (text == _lastPassengerSpeechText ? 8000UL : 2500UL))
+            return;
+        _speechTween?.Kill();
+        _passengerSpeechPanel.Modulate = Colors.White;
         _lastPassengerSpeechMs = now;
         _lastPassengerSpeechText = text;
 
         _passengerSpeechLabel.Text = text;
         _passengerSpeechLabel.Modulate = color;
         _passengerSpeechPanel.Visible = true;
-        _passengerSpeechPanel.Scale = new Vector2(0.4f, 0.4f);
-        _passengerSpeechPanel.PivotOffset = new Vector2(150.0f, 22.0f);
+        _passengerSpeechPanel.PivotOffset = new Vector2(225, 22);
+        _passengerSpeechPanel.Scale = Vector2.One;
+        if (!receipt)
+            AudioManager.Instance?.PlayLocal(AudioManager.Cue.UiConfirm, -9.0f, 1.35f);
 
-        AudioManager.Instance?.PlayLocal(AudioManager.Cue.UiConfirm, -9.0f, 1.35f);
-
-        var tween = CreateTween();
-        tween.TweenProperty(_passengerSpeechPanel, "scale", Vector2.One, 0.16f).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
-        tween.TweenInterval(1.6f);
+        var tween = _speechTween = CreateTween().SetPauseMode(Tween.TweenPauseMode.Stop);
+        if (!AccessibilitySettings.ReducedMotion)
+        {
+            _passengerSpeechPanel.Scale = Vector2.One * 0.85f;
+            tween.TweenProperty(_passengerSpeechPanel, "scale", Vector2.One, 0.16f).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
+        }
+        tween.TweenInterval(receipt ? 2.2f : 1.6f);
         tween.TweenProperty(_passengerSpeechPanel, "modulate:a", 0.0f, 0.35f);
         tween.TweenCallback(Callable.From(() => {
+            _speechTween = null;
             _passengerSpeechPanel.Visible = false;
             _passengerSpeechPanel.Modulate = Colors.White;
         }));
@@ -2434,7 +2343,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     private void UpdateRepairKartPrompt()
     {
-        if (_currentScreen != ShellScreen.Gameplay) return;
+        if (_currentScreen != ShellScreen.Gameplay || IsNetworked()) return;
         if (_kart == null || !GodotObject.IsInstanceValid(_kart)) return;
 
         RepairShop shop = TrackBuilder.Instance?.GetNearestRepairShop(_kart.GlobalPosition);
@@ -2444,30 +2353,29 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
         }
 
-        if (!shop.TryGetPromptForLocalKart(out _, out bool inProgress, out _))
+        if (!shop.TryGetPromptForLocalKart(out string service, out bool inProgress, out _))
         {
             _wasRepairInProgress = false;
             return;
         }
 
-        // Detect the transition from in-progress -> done and emit a one-shot
-        // GO prompt. Higher priority than STOP so it wins on the frame of
-        // completion; the standard GO fade animation takes it from there.
-        if (_wasRepairInProgress && !inProgress)
-        {
-            RequestKartPrompt(KartPrompt.Go, new Color(0.0f, 1.0f, 0.0f), ">> GO <<");
-            _goLabelAlpha = 1.0f;
-        }
+        if (_wasRepairInProgress && !inProgress && GameManager.Instance?.GetPlayerHealth(1) == 100)
+            _goLabelAlpha = 1f;
         _wasRepairInProgress = inProgress;
 
-        // Only emit prompts when the shop is actively doing something:
-        //   WAIT while the repair timer ticks, GO on the frame of completion.
-        // No STOP prompt — the shop stays silent until it's actually working,
-        // so the prompt isn't noisy while the player is just driving in.
         if (inProgress)
         {
-            Color waitTint = AccessibilitySettings.ReducedMotion ? Hex("f5c451") : (Time.GetTicksMsec() % 500 < 250) ? Colors.White : Hex("f5c451");
-            RequestKartPrompt(KartPrompt.Wait, waitTint, ">> WAIT <<");
+            _cachedObjectiveDistance = int.MinValue;
+            _objectiveDirectionLabel.Visible = false;
+            _checkpointLabel.Text = "REPAIR BAY";
+            _statusLabel.Text = service;
+            _statusLabel.AddThemeColorOverride("font_color", Hex("f5c451"));
+            RequestKartPrompt(KartPrompt.Wait, Hex("f5c451"), ">> WAIT <<");
+        }
+        else if (!_kart.ActivePassenger.HasValue && GameManager.Instance?.GetPlayerHealth(1) < 100)
+        {
+            _statusLabel.Text = service;
+            _statusLabel.AddThemeColorOverride("font_color", Hex("f5c451"));
         }
     }
 
@@ -2494,24 +2402,14 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     private void UpdatePauseStats()
     {
+        var road = OnHighway ? EndlessRoadMode.Instance : null;
         int mph = Mathf.RoundToInt(GetKartSpeedMetersPerSecond() * 2.23694f);
-        if (_pauseDriftLabel != null)
-            _pauseDriftLabel.Text = $"{Mathf.RoundToInt((float)_driftMeters):N0}m";
-        if (_pauseSpeedLabel != null)
-            _pauseSpeedLabel.Text = $"{mph:000} MPH";
-        if (_pauseRivalsLabel != null)
-        {
-            if (IsNetworked())
-            {
-                int rivals = Multiplayer.GetPeers().Length;
-                _pauseRivalsLabel.Text = $"{rivals:02} / {rivals + 1:02}";
-            }
-            else
-            {
-                int drivers = Mathf.Max(1, GameManager.Instance?.GetRegisteredPlayerCount() ?? 1);
-                _pauseRivalsLabel.Text = $"{drivers - 1:00} / {drivers:00}";
-            }
-        }
+        int rivals = road != null ? EndlessRoadRivalDirector.Instance?.RivalCount ?? 0
+            : IsNetworked() ? Multiplayer.GetPeers().Length
+            : Mathf.Max(0, (GameManager.Instance?.GetRegisteredPlayerCount() ?? 1) - 1);
+        _pauseDistanceLabel.Text = $"{Mathf.RoundToInt(road?.DistanceMeters ?? (float)_cityDistance):N0}m";
+        _pauseSpeedLabel.Text = $"{mph:000} MPH";
+        _pauseRivalsLabel.Text = $"{rivals:00}";
     }
 
     private float GetKartSpeedMetersPerSecond()
@@ -2526,7 +2424,7 @@ public partial class RetroNeonCabShell : CanvasLayer
             return 0.0f;
         }
 
-        return _kart.LinearVelocity.Length();
+        return OnHighway ? EndlessRoadMode.Instance.CurrentSpeedMps : _kart.LinearVelocity.Length();
     }
 
     private void ResetKart()
@@ -2537,7 +2435,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _kart.GlobalTransform = _kartInitialTransform;
         _kart.LinearVelocity = Vector3.Zero;
         _kart.AngularVelocity = Vector3.Zero;
-        _score = 0.0;
+        _cityDistance = 0.0;
         _driftMeters = 0.0;
     }
 
@@ -2562,7 +2460,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_audioEnabled)
             AudioManager.Instance?.PlayUiToggle();
 
-        _audioButton.Text = _audioEnabled ? "FX: ON" : "FX: OFF";
+        _audioButton.Text = _audioEnabled ? "AUDIO ON" : "AUDIO OFF";
         ApplyPixelButtonStyle(_audioButton, _audioEnabled);
     }
 
@@ -2580,81 +2478,54 @@ public partial class RetroNeonCabShell : CanvasLayer
             return;
 
         TaxiMode.Instance.MatchStateChanged += OnMatchStateChanged;
-        TaxiMode.Instance.ScoreboardChanged += OnScoreboardChanged;
-        TaxiMode.Instance.CheckpointChanged += OnCheckpointChanged;
         if (EndlessRoadMode.Instance != null)
         {
-            EndlessRoadMode.Instance.ScoreChanged += OnEndlessScoreChanged;
             EndlessRoadMode.Instance.StateChanged += OnEndlessStateChanged;
         }
         _modeEventsWired = true;
     }
 
-    private void OnEndlessScoreChanged(int score) { }
-
     private void OnEndlessStateChanged(EndlessRoadMode.RunState prev, EndlessRoadMode.RunState next)
     {
-        if (next == EndlessRoadMode.RunState.GameOver && _endlessRoadActive)
+        if (next == EndlessRoadMode.RunState.GameOver && OnHighway)
             ShowEndlessResults();
-        if (next == EndlessRoadMode.RunState.Running)
-            _endlessRoadActive = true;
     }
 
     private void ShowEndlessResults()
     {
-        if (EndlessRoadMode.Instance == null) return;
-        if (_endlessResultsShown) return;
-        _endlessResultsShown = true;
-        ShowScreen(ShellScreen.Results);
-        float dist = EndlessRoadMode.Instance.DistanceMeters;
-        int score = EndlessRoadMode.Instance.Score;
-        int seed = EndlessRoadMode.Instance.RunSeed;
-        int distanceMetres = Mathf.RoundToInt(dist);
-        // Recorded once per run, guarded above, so the previous best stays meaningful.
-        int previousBest = RunRecordManager.RecordEndlessRun(seed, distanceMetres);
-
-        if (_resultTitleLabel != null)
+        var road = EndlessRoadMode.Instance;
+        int metres = Mathf.RoundToInt(road.DistanceMeters);
+        int best = RunRecordManager.RecordEndlessRun(road.RunSeed, metres);
+        string grade = metres switch
         {
-            _resultTitleLabel.Text = "WRECKED";
-            _resultTitleLabel.AddThemeColorOverride("font_color", Hex("ff007f"));
-        }
-        if (_resultSummaryLabel != null)
-            _resultSummaryLabel.Text = $"DISTANCE: {distanceMetres:N0} m  •  SEED {seed}";
+            >= 5000 => "S",
+            >= 3000 => "A",
+            >= 1500 => "B",
+            >= 600 => "C",
+            _ => "D"
+        };
 
-        if (_resultRecordLabel != null)
-        {
-            if (previousBest > 0)
-                _resultRecordLabel.Text = $"SEED {seed} BEST: {Mathf.Max(previousBest, distanceMetres):N0} m  •  PREVIOUS {previousBest:N0} m";
-            else
-                _resultRecordLabel.Text = $"FIRST RUN ON SEED {seed}  •  BEST {distanceMetres:N0} m";
-        }
-        if (_resultStandingsLabel != null)
-            _resultStandingsLabel.Text = $"FINAL SCORE: {score:N0}  (x{EndlessRoadMode.Instance.Multiplier})";
+        _resultTitleLabel.Text = "WRECKED";
+        _resultTitleLabel.AddThemeColorOverride("font_color", Hex("ff007f"));
+        _resultGradeLabel.Text = $"{metres:N0} m";
+        _resultGradeLabel.AddThemeColorOverride("font_color", Hex("fcd34d"));
+        _resultSummaryLabel.Text = $"GRADE {grade}    •    {road.Score:N0} POINTS";
+        _resultStandingsLabel.Text = best == 0 ? "FIRST RUN"
+            : metres > best ? $"NEW BEST    +{metres - best:N0} m"
+            : metres == best ? "MATCHED YOUR BEST"
+            : $"{best - metres:N0} m SHORT OF YOUR BEST";
+        _resultHint.Visible = false;
+        string route = road.RunSeed == DailyRunSeed() ? $"DAILY ROAD   {road.RunSeed}" : $"ROAD {road.RunSeed}";
+        _resultRecordLabel.Text = best > 0 ? $"{route}    /    PREVIOUS BEST {best:N0} m" : route;
+        _resultPrimaryButton.Text = "RETRY THIS ROAD";
 
-        string grade;
-        Color gradeColor;
-        if (dist >= 5000) { grade = "GRADE: S  //  HIGHWAY LEGEND"; gradeColor = Hex("fcd34d"); }
-        else if (dist >= 3000) { grade = "GRADE: A  //  ROAD WARRIOR"; gradeColor = Hex("00f0ff"); }
-        else if (dist >= 1500) { grade = "GRADE: B  //  SPEED DEMON"; gradeColor = Hex("00ff88"); }
-        else if (dist >= 600) { grade = "GRADE: C  //  CRUISER"; gradeColor = Colors.White; }
-        else { grade = "GRADE: D  //  FENDER BENDER"; gradeColor = Hex("ff007f"); }
-
-        if (_resultGradeLabel != null)
-        {
-            _resultGradeLabel.Text = grade;
-            _resultGradeLabel.AddThemeColorOverride("font_color", gradeColor);
-        }
-
-        if (_resultPrimaryButton != null)
-            _resultPrimaryButton.Text = "RUN IT AGAIN";
-
+        _pitStopSection.Visible = false;
         if (_pitRepairButton != null) _pitRepairButton.Visible = false;
         if (_pitArmorButton != null) _pitArmorButton.Visible = false;
         if (_pitNitrousButton != null) _pitNitrousButton.Visible = false;
         if (_pitRadarButton != null) _pitRadarButton.Visible = false;
 
-        AudioManager.Instance?.PlayLocal(AudioManager.Cue.CollisionHeavy, -2.0f, 0.9f);
-        _endlessRoadActive = false;
+        ShowScreen(ShellScreen.Results);
     }
 
     private void OnConnectionStateChanged(MultiplayerManager.ConnectionState state, string message)
@@ -2687,6 +2558,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     private void OnMatchStateChanged(double timeRemaining, bool matchActive, int winnerPeerId)
     {
+        if (OnHighway) return;
         TaxiMode mode = TaxiMode.Instance;
         int totalSeconds = Mathf.Max(0, Mathf.CeilToInt((float)timeRemaining));
         int minutes = totalSeconds / 60;
@@ -2702,7 +2574,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         }
 
         if (_timerLabel != null && mode?.Phase == TaxiMode.MatchPhase.Active)
-            _timerLabel.Text = $"TIME: {minutes:00}:{seconds:00}";
+            _timerLabel.Text = $"{minutes:00}:{seconds:00}";
 
         if ((mode?.Phase == TaxiMode.MatchPhase.Finished || mode?.Phase == TaxiMode.MatchPhase.Intermission) && _currentScreen != ShellScreen.Results)
             ShowResults(winnerPeerId);
@@ -2724,6 +2596,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         string grade;
         Color gradeColor;
         int quota = mode?.CurrentCashQuota ?? 500;
+        _resultHint.Visible = true;
+        _resultHint.Text = shiftCleared ? "PIT STOP  //  UPGRADES LAST THIS RUN"
+            : $"SHIFT {mode?.ShiftNumber ?? 1}  //  ${Math.Max(0, quota - score)} SHORT";
         float scoreRatio = quota > 0 ? (float)score / quota : 1.0f;
 
         if (scoreRatio >= 1.5f) { grade = "GRADE: S  //  OUTSTANDING"; gradeColor = Hex("fcd34d"); }
@@ -2763,16 +2638,6 @@ public partial class RetroNeonCabShell : CanvasLayer
             AudioManager.Instance?.PlayLocal(AudioManager.Cue.CollisionHeavy, -4.0f, 0.85f);
 
         ShowScreen(ShellScreen.Results);
-        // Results music follows the outcome: victory track on a cleared shift,
-        // defeat bed otherwise. Reset the context first so the Results select
-        // in ShowScreen is not skipped as a same-context no-op.
-        if (AudioManager.Instance != null)
-        {
-            AudioManager.Instance.SetMusicContext(AudioManager.MusicContext.Menu);
-            AudioManager.Instance.SetMusicContext(shiftCleared
-                ? AudioManager.MusicContext.Results
-                : AudioManager.MusicContext.RadioDontCloseYet);
-        }
     }
 
     private void RefreshPitStoreButtons()
@@ -2781,12 +2646,15 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_pitArmorButton == null) return;
 
         bool availableAtPit = !IsNetworked() && TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Intermission;
+        _pitStopSection.Visible = availableAtPit || _resultHint.Visible;
         _pitArmorButton.Visible = availableAtPit;
         _pitNitrousButton.Visible = availableAtPit;
         _pitRadarButton.Visible = availableAtPit;
         if (!availableAtPit) return;
 
         int bank = GameManager.Instance?.GetPlayerMoney(1) ?? 0;
+        var taxi = TaxiMode.Instance;
+        _resultStandingsLabel.Text = $"SHIFT: ${taxi.GetScore(1)}  •  BANK: ${bank}  •  NEXT: ${taxi.CurrentCashQuota + taxi.EndlessQuotaStep}";
         bool hasArmor = GameManager.Instance?.HasArmorPlating(1) ?? false;
         int nitrous = GameManager.Instance?.GetNitrousCharges(1) ?? 0;
         bool hasRadar = GameManager.Instance?.HasFareRadar(1) ?? false;
@@ -2819,23 +2687,6 @@ public partial class RetroNeonCabShell : CanvasLayer
             : bank < PitRepairCost
                 ? $"REPAIR NEEDS ${PitRepairCost}"
                 : $"REPAIR TAXI - ${PitRepairCost}";
-    }
-
-    private void OnScoreboardChanged(int peerId, int score, int rank)
-    {
-        int uniqueId = IsNetworked() ? Multiplayer.GetUniqueId() : 1;
-        if (peerId != uniqueId)
-            return;
-
-        if (_scoreLabel != null)
-            _scoreLabel.Text = $"CASH: ${score}";
-        if (_rankLabel != null)
-            _rankLabel.Text = $"RANK: {rank}";
-    }
-
-    private void OnCheckpointChanged(int index, Vector3 position)
-    {
-        // Handled dynamically in UpdateGameplayStats every frame
     }
 
     private void SetConnectionStatus(string text, bool isError)
@@ -2884,6 +2735,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (hasSavedSettings)
         {
             _pixelationFactor = Mathf.Clamp(config.GetValue("video", "pixelation", DefaultPixelation).AsInt32(), 1, 16);
+            _look = Mathf.Clamp(config.GetValue("video", "look", 0).AsInt32(), 0, Looks.Length - 1);
             _scanlinesEnabled = config.GetValue("video", "scanlines", true).AsBool();
             _crtEnabled = config.GetValue("video", "crt", true).AsBool();
             _reducedMotion = config.GetValue("accessibility", "reduced_motion", false).AsBool();
@@ -2940,11 +2792,11 @@ public partial class RetroNeonCabShell : CanvasLayer
         for (int index = 0; index < InputBindings.Count; index++)
         {
             int captured = index;
-            Label label = MakeLabel(InputBindings.Get(captured).Label, _fontBody, 20, Hex("efeff5"), HorizontalAlignment.Left);
-            label.CustomMinimumSize = new Vector2(240.0f, 30.0f);
+            Label label = MakeLabel(InputBindings.Get(captured).Label, _fontBody, 25, Hex("efeff5"), HorizontalAlignment.Left);
+            label.CustomMinimumSize = new Vector2(205.0f, 30.0f);
             grid.AddChild(label);
 
-            Button button = MakePixelButton(InputBindings.Describe(captured), false, 180.0f, 34.0f);
+            Button button = MakePixelButton(InputBindings.Describe(captured), false, 204.0f, 40.0f);
             button.Name = $"Bind{InputBindings.Get(captured).Action}Button";
             button.Pressed += () => BeginBindingCapture(captured);
             _bindingButtons.Add(button);
@@ -3037,6 +2889,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         // Merge rather than overwrite so the input bindings section survives a settings save.
         config.Load(ResolvedSettingsPath);
         config.SetValue("video", "pixelation", _pixelationFactor);
+        config.SetValue("video", "look", _look);
         config.SetValue("video", "scanlines", _scanlinesEnabled);
         config.SetValue("video", "crt", _crtEnabled);
         config.SetValue("accessibility", "reduced_motion", _reducedMotion);
@@ -3078,7 +2931,7 @@ public partial class RetroNeonCabShell : CanvasLayer
 
     private void AddPixelButton(GridContainer grid, string text, int factor)
     {
-        Button button = MakePixelButton(text, factor == _pixelationFactor, 92.0f, 36.0f);
+        Button button = MakePixelButton(text, factor == _pixelationFactor, 78.0f, 36.0f);
         button.Name = $"Pixelation{text}Button";
         button.Pressed += () => SetPixelation(factor);
         _pixelButtons[factor] = button;
@@ -3090,12 +2943,12 @@ public partial class RetroNeonCabShell : CanvasLayer
         VBoxContainer box = new()
         {
             Name = label.Replace(" ", string.Empty) + "Box",
-            CustomMinimumSize = new Vector2(210, 92)
+            CustomMinimumSize = new Vector2(157, 84)
         };
         box.AddThemeConstantOverride("separation", 8);
         box.AddChild(MakeLabel(label, _fontBody, 22, Hex("efeff5"), HorizontalAlignment.Center));
 
-        Button button = MakePixelButton("ON", true, 160.0f, 36.0f);
+        Button button = MakePixelButton("ON", true, 152.0f, 36.0f);
         button.Pressed += pressed;
         box.AddChild(button);
         grid.AddChild(WrapDarkBox(box.Name + "Panel", box));
@@ -3121,7 +2974,7 @@ public partial class RetroNeonCabShell : CanvasLayer
             CustomMinimumSize = new Vector2(110, 62),
             Alignment = BoxContainer.AlignmentMode.Center
         };
-        stack.AddChild(MakeLabel(label, _fontBody, 17, Hex("8c89a0"), HorizontalAlignment.Center));
+        stack.AddChild(MakeLabel(label, _fontPixel, 10, Hex("8c89a0"), HorizontalAlignment.Center));
         Label valueLabel = MakeLabel(value, _fontBody, 26, valueColor, HorizontalAlignment.Center);
         stack.AddChild(valueLabel);
         parent.AddChild(stack);
@@ -3205,6 +3058,8 @@ public partial class RetroNeonCabShell : CanvasLayer
         ScrollContainer scroll = new()
         {
             Name = $"{name}Scroll",
+            FocusMode = Control.FocusModeEnum.None,
+            FollowFocus = true,
             CustomMinimumSize = new Vector2(width, height),
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -3253,8 +3108,8 @@ public partial class RetroNeonCabShell : CanvasLayer
             FocusMode = Control.FocusModeEnum.All,
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
         };
-        button.AddThemeFontOverride("font", _fontPixel);
-        button.AddThemeFontSizeOverride("font_size", 13);
+        button.AddThemeFontOverride("font", _fontBody);
+        button.AddThemeFontSizeOverride("font_size", 27);
         button.AddThemeColorOverride("font_focus_color", Hex("100a20"));
         button.MouseEntered += () => AudioManager.Instance?.PlayUiHover();
         button.FocusEntered += () => AudioManager.Instance?.PlayUiHover();
@@ -3285,21 +3140,16 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (button == null)
             return;
 
-        Color bg = green ? Hex("10142a") : Hex("21152f");
-        Color border = green ? Hex("35e7f2") : Hex("6e5d89");
-        Color hover = green ? Hex("35e7f2") : Hex("342044");
-        Color text = green ? Hex("35e7f2") : Hex("f2efff");
-
-        button.AddThemeStyleboxOverride("normal", MakeButtonStyle(bg, border, Hex("080612")));
-        button.AddThemeStyleboxOverride("hover", MakeButtonStyle(hover, green ? Hex("a9fbff") : Hex("a18abd"), Hex("080612")));
-        button.AddThemeStyleboxOverride("pressed", MakeButtonStyle(Hex("d72676"), Hex("ff7eb6"), Hex("080612")));
-        button.AddThemeStyleboxOverride("focus", MakeButtonStyle(Hex("f5c451"), Hex("fff0a8"), Hex("d72676")));
-        button.AddThemeColorOverride("font_color", text);
-        button.AddThemeColorOverride("font_hover_color", green ? Hex("090717") : Hex("f7f4ff"));
-        button.AddThemeColorOverride("font_pressed_color", Colors.White);
-        button.AddThemeColorOverride("font_focus_color", Hex("090717"));
-        button.AddThemeColorOverride("font_outline_color", Hex("090717"));
-        button.AddThemeConstantOverride("outline_size", 1);
+        Color ink = Hex("091129");
+        button.AddThemeStyleboxOverride("normal", MakeButtonStyle(green ? Hex("18425c") : Hex("172744"), green ? Hex("63edf8") : Hex("354e72"), ink));
+        button.AddThemeStyleboxOverride("hover", MakeButtonStyle(Hex("79f5fa"), Hex("c5faff"), ink));
+        button.AddThemeStyleboxOverride("pressed", MakeButtonStyle(Hex("ff6187"), Hex("ff98a9"), ink));
+        button.AddThemeStyleboxOverride("focus", MakeButtonStyle(Hex("ffcb42"), Hex("ffdc65"), ink));
+        button.AddThemeColorOverride("font_color", green ? Hex("92faff") : Hex("fff8ed"));
+        button.AddThemeColorOverride("font_hover_color", ink);
+        button.AddThemeColorOverride("font_pressed_color", ink);
+        button.AddThemeColorOverride("font_focus_color", ink);
+        button.AddThemeConstantOverride("outline_size", 0);
     }
 
     private Label MakeLabel(string text, FontFile font, int size, Color color, HorizontalAlignment alignment)
@@ -3466,7 +3316,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_crtWarp == null)
             return;
 
-        if (_crtEnabled)
+        if (_crtEnabled && _currentScreen == ShellScreen.Gameplay)
         {
             Vector2 size = GetViewport().GetVisibleRect().Size;
             _crtWarp.Scale = new Vector2(1.01f, 1.01f);
@@ -3495,28 +3345,22 @@ public partial class RetroNeonCabShell : CanvasLayer
         return style;
     }
 
-    private StyleBoxFlat MakePillStyle(Color accentColor)
+    private static StyleBoxFlat MakePillStyle(Color accentColor) => new()
     {
-        StyleBoxFlat style = new()
-        {
-            BgColor = new Color(0.025f, 0.02f, 0.08f, 0.88f),
-            BorderColor = new Color(accentColor.R, accentColor.G, accentColor.B, 0.82f),
-            ShadowColor = new Color(0, 0, 0, 0.70f),
-            ShadowSize = 2,
-            ShadowOffset = new Vector2(2, 2)
-        };
-        style.SetBorderWidthAll(2);
-        style.SetCornerRadiusAll(0);
-        style.SetContentMarginAll(8);
-        return style;
-    }
+        BgColor = new Color(0.017f, 0.040f, 0.117f, 0.91f),
+        Skew = new Vector2(-0.10f, 0),
+        BorderColor = accentColor,
+        BorderWidthLeft = 5,
+        ContentMarginLeft = 16, ContentMarginRight = 14,
+        ContentMarginTop = 4, ContentMarginBottom = 4
+    };
 
     private StyleBoxFlat MakePanelStyle()
     {
         StyleBoxFlat style = new()
         {
-            BgColor = Hex("171126"),
-            BorderColor = Hex("6e5d89"),
+            BgColor = Hex("0b1530"),
+            BorderColor = Hex("293d66"),
             ShadowColor = Colors.Black,
             ShadowSize = 8,
             ShadowOffset = new Vector2(8, 8)
@@ -3546,6 +3390,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         {
             1 => "OFF (NO POST-FX)",
             2 => "2x (SMOOTH)",
+            3 => "3x (ARCADE)",
             4 => "4x (RETRO)",
             8 => "8x (CHUNKY)",
             _ => $"{factor}x"
@@ -3673,87 +3518,75 @@ internal partial class RetroGridBackground : Control
     }
 }
 
-internal partial class RetroSunControl : Control
-{
-    public override void _Ready()
-    {
-        MouseFilter = MouseFilterEnum.Ignore;
-    }
-
-    public override void _Draw()
-    {
-        Vector2 center = Size * 0.5f;
-        float radius = Mathf.Min(Size.X, Size.Y) * 0.48f;
-        DrawCircle(center, radius, Color.FromHtml("#f12711"));
-        DrawCircle(center + new Vector2(0, -14), radius * 0.78f, Color.FromHtml("#f5af19"));
-
-        Color cutColor = Color.FromHtml("#10031f");
-        for (int i = 0; i < 7; i++)
-        {
-            float y = center.Y + i * 18.0f;
-            DrawRect(new Rect2(center.X - radius, y, radius * 2.0f, 7.0f), cutColor);
-        }
-    }
-}
-
-internal partial class RetroCheckerboardOverlay : Control
-{
-    public override void _Ready()
-    {
-        MouseFilter = MouseFilterEnum.Ignore;
-    }
-
-    public override void _Draw()
-    {
-        const float cell = 32.0f;
-        Vector2 size = Size;
-        DrawRect(new Rect2(Vector2.Zero, size), new Color(0, 0, 0, 0.70f));
-
-        for (float y = 0.0f; y < size.Y; y += cell)
-        {
-            for (float x = 0.0f; x < size.X; x += cell)
-            {
-                bool dark = ((int)(x / cell) + (int)(y / cell)) % 2 == 0;
-                Color color = dark ? Color.FromHtml("#18181b") : Color.FromHtml("#0c0c0e");
-                color.A = 0.85f;
-                DrawRect(new Rect2(x, y, cell, cell), color);
-            }
-        }
-    }
-
-    public override void _Notification(int what)
-    {
-        if (what == NotificationResized)
-            QueueRedraw();
-    }
-}
-
 internal partial class RetroSpeedometer : Control
 {
-    private static readonly Color RingColor = Color.FromHtml("#00f0ff");
-    private static readonly Color MajorTickColor = Color.FromHtml("#fcd34d");
-    private static readonly Color MinorTickColor = Color.FromHtml("#efeff5");
+    private const float StartAngleDeg = 135.0f;
+    private const float SweepAngleDeg = 270.0f;
+    private const int ArcSegments = 48;
+    private readonly Vector2[] _band = new Vector2[ArcSegments * 2];
+    private readonly Color[] _zones = new Color[ArcSegments];
+    private readonly Vector2[] _ticks = new Vector2[42];
+    private readonly Color[] _tickColors = new Color[21];
+    private const int MajorStep = 20;
+    private const int MinorStep = 5;
+
+    private static readonly Color HousingBgColor = new(0.025f, 0.02f, 0.08f, 0.90f);
+    private static readonly Color InnerFaceColor = new(0.043f, 0.028f, 0.11f, 0.94f);
+    private static readonly Color BezelOuterColor = Color.FromHtml("#00f0ff");
+    private static readonly Color BezelInnerColor = new(0.431f, 0.365f, 0.537f, 0.72f);
+    private static readonly Color TrackColor = new(0.11f, 0.09f, 0.22f, 0.92f);
+    private static readonly Color CyanZoneColor = Color.FromHtml("#35e7f2");
+    private static readonly Color AmberZoneColor = Color.FromHtml("#f5c451");
+    private static readonly Color MagentaZoneColor = Color.FromHtml("#ff2d7a");
+    private static readonly Color MajorTickColor = Color.FromHtml("#f2efff");
+    private static readonly Color MinorTickColor = new(0.62f, 0.60f, 0.76f, 0.78f);
+    private static readonly Color DialLabelColor = Color.FromHtml("#fcd34d");
+    private static readonly Color ReadoutBgColor = new(0.015f, 0.012f, 0.045f, 0.88f);
+    private static readonly Color ReadoutBorderColor = new(0.0f, 0.94f, 1.0f, 0.72f);
+    private static readonly Color ReadoutTextColor = Color.FromHtml("#f2efff");
     private static readonly Color UnitColor = Color.FromHtml("#f5c451");
-    private static readonly Color NeedleColor = Color.FromHtml("#ff007f");
+    private static readonly Color NeedleColor = Color.FromHtml("#ff2d7a");
+    private static readonly Color NeedleCoreColor = Color.FromHtml("#fff0a8");
+    private static readonly Color HubShadowColor = new(0.0f, 0.0f, 0.0f, 0.65f);
+
     private static readonly string[] MajorTickLabels = { "0", "20", "40", "60", "80", "100" };
-    private readonly FontFile _fontBody;
+
+    private readonly FontFile _fontOrbitron;
     private readonly FontFile _fontPixel;
-    private readonly Vector2[] _needlePoints = new Vector2[3];
-    private readonly Color[] _needleColors = new Color[3];
+    private readonly Vector2[] _needlePoints = new Vector2[4];
+    private readonly Color[] _needleColors = new Color[4];
+    private readonly Vector2[] _needleCorePoints = new Vector2[3];
+    private readonly Color[] _needleCoreColors = new Color[3];
+    private readonly Vector2[] _tickDirs = new Vector2[21];
     private int _lastRoundedSpeed = int.MinValue;
-    private string _speedText = "000";
+    private string _speedText = "0";
 
     public float CurrentSpeed { get; set; } = 0.0f;
     public float MaxSpeed { get; set; } = 100.0f;
 
-    public RetroSpeedometer(FontFile fontBody, FontFile fontPixel)
+    public RetroSpeedometer(FontFile fontOrbitron, FontFile fontPixel)
     {
-        _fontBody = fontBody;
+        _fontOrbitron = fontOrbitron;
         _fontPixel = fontPixel;
         MouseFilter = MouseFilterEnum.Ignore;
-        _needleColors[0] = NeedleColor;
-        _needleColors[1] = NeedleColor;
-        _needleColors[2] = NeedleColor;
+        for (int i = 0; i < _needleColors.Length; i++)
+            _needleColors[i] = NeedleColor;
+        for (int i = 0; i < _needleCoreColors.Length; i++)
+            _needleCoreColors[i] = NeedleCoreColor;
+        for (int i = 0; i < _tickDirs.Length; i++)
+        {
+            float angleRad = Mathf.DegToRad(StartAngleDeg + (i / 20.0f) * SweepAngleDeg);
+            _tickDirs[i] = new Vector2(Mathf.Cos(angleRad), Mathf.Sin(angleRad));
+        }
+    }
+
+    private static Color ZoneColorAt(float t)
+    {
+        if (t >= 0.78f)
+            return MagentaZoneColor;
+        if (t >= 0.50f)
+            return AmberZoneColor;
+        return CyanZoneColor;
     }
 
     public override void _Draw()
@@ -3761,79 +3594,155 @@ internal partial class RetroSpeedometer : Control
         using var perf = PerfProbe.Measure(PerfHotspot.RetroSpeedometerDraw);
         Vector2 size = Size;
         Vector2 center = size * 0.5f;
-        float radius = Mathf.Min(size.X, size.Y) * 0.45f;
+        float radius = Mathf.Min(size.X, size.Y) * 0.465f;
+        if (radius <= 8.0f)
+            return;
 
-        // 1. Draw dark background circle with a neon-tinted background color
-        DrawCircle(center, radius, new Color(0.025f, 0.02f, 0.08f, 0.88f));
+        float safeMax = Mathf.Max(1.0f, MaxSpeed);
+        float clampedSpeed = Mathf.Clamp(CurrentSpeed, 0.0f, safeMax);
+        float speedNorm = clampedSpeed / safeMax;
 
-        // 2. Draw circular border ring (glow style using neon cyan)
-        float startAngleRad = Mathf.DegToRad(135.0f);
-        float endAngleRad = Mathf.DegToRad(405.0f);
-        DrawArc(center, radius - 4.0f, startAngleRad, endAngleRad, 64, RingColor, 4.0f);
+        // Outer offset shadow and dark dial housing matching HUD pill depth
+        DrawCircle(center + new Vector2(2.0f, 3.0f), radius, HubShadowColor);
+        DrawCircle(center, radius, HousingBgColor);
+        DrawCircle(center, radius - 6.0f, InnerFaceColor);
+        DrawArc(center, radius - 1.5f, 0.0f, Mathf.Tau, 64, new Color(BezelOuterColor.R, BezelOuterColor.G, BezelOuterColor.B, 0.85f), 2.5f, true);
+        DrawArc(center, radius - 6.5f, 0.0f, Mathf.Tau, 64, BezelInnerColor, 1.0f, true);
 
-        // 3. Draw tick marks and values
-        for (int s = 0; s <= 100; s += 10)
+        // Segmented speed arc track and active band
+        float arcRadius = radius - 11.5f;
+        float startRad = Mathf.DegToRad(StartAngleDeg);
+        float endRad = Mathf.DegToRad(StartAngleDeg + SweepAngleDeg);
+        // Submit all 48 segments together, including the unlit remainder.
+        int activeSegments = Mathf.RoundToInt(speedNorm * ArcSegments);
+        float span = (endRad - startRad) / ArcSegments;
+        for (int i = 0; i < ArcSegments; i++)
         {
-            float t = s / 100.0f;
-            float angleDeg = 135.0f + t * 270.0f;
-            float angleRad = Mathf.DegToRad(angleDeg);
-            Vector2 dir = new Vector2(Mathf.Cos(angleRad), Mathf.Sin(angleRad));
+            float angle = startRad + i * span;
+            _band[i * 2] = center + Vector2.FromAngle(angle) * arcRadius;
+            _band[i * 2 + 1] = center + Vector2.FromAngle(angle + span * .78f) * arcRadius;
+            _zones[i] = i < activeSegments ? ZoneColorAt((i + .5f) / ArcSegments) : TrackColor;
+        }
+        DrawMultilineColors(_band, _zones, 6f);
 
-            bool isMajor = s % 20 == 0;
-            float tickStart = radius - (isMajor ? 16.0f : 10.0f);
-            float tickEnd = radius - 6.0f;
+        // Major and minor ticks plus radial speed labels
+        for (int i = 0; i <= 20; i++)
+        {
+            int speedTick = i * MinorStep;
+            Vector2 dir = _tickDirs[i];
+            bool isMajor = speedTick % MajorStep == 0;
+            bool isMid = !isMajor && speedTick % 10 == 0;
+            float tickOuter = radius - 16.0f;
+            float tickInner = radius - (isMajor ? 25.0f : isMid ? 22.0f : 19.5f);
+            float t = i / 20.0f;
+            Color tickColor = isMajor
+                ? (t <= speedNorm ? ZoneColorAt(t) : MajorTickColor)
+                : (t <= speedNorm ? ZoneColorAt(t) * new Color(1.0f, 1.0f, 1.0f, 0.90f) : MinorTickColor);
 
-            Color tickColor = isMajor ? MajorTickColor : MinorTickColor;
-            DrawLine(center + dir * tickStart, center + dir * tickEnd, tickColor, isMajor ? 2.5f : 1.5f);
+            _ticks[i * 2] = center + dir * tickInner;
+            _ticks[i * 2 + 1] = center + dir * tickOuter;
+            _tickColors[i] = tickColor;
 
-            // Draw numbers for major ticks
             if (isMajor)
             {
-                float textDist = radius - 30.0f;
+                float textDist = radius - 35.5f;
                 Vector2 textPos = center + dir * textDist;
-                string valStr = MajorTickLabels[s / 20];
-                Vector2 stringSize = _fontPixel.GetStringSize(valStr, HorizontalAlignment.Center, -1, 10);
-                DrawString(_fontPixel, textPos + new Vector2(0, stringSize.Y * 0.35f), valStr, HorizontalAlignment.Center, -1, 10, MajorTickColor);
+                string valStr = MajorTickLabels[speedTick / MajorStep];
+                Color labelColor = speedTick >= 80 ? MagentaZoneColor : DialLabelColor;
+                DrawString(_fontPixel, textPos + new Vector2(-16.0f, 4.0f), valStr, HorizontalAlignment.Center, 32.0f, 10, labelColor);
             }
         }
 
-        // 4. Draw digital display box framing the speed numbers (centered slightly above pivot)
-        Vector2 boxPos = center + new Vector2(-40.0f, -42.0f);
-        Vector2 boxSize = new Vector2(80.0f, 32.0f);
-        DrawRect(new Rect2(boxPos, boxSize), new Color(0.0f, 0.0f, 0.0f, 0.5f), true);
-        DrawRect(new Rect2(boxPos, boxSize), RingColor, false, 1.5f);
+        DrawMultilineColors(_ticks, _tickColors, 2f);
 
-        // 5. Draw digital speed value inside the frame
+        // Digital speed readout well in the lower dial sector
+        Vector2 boxPos = center + new Vector2(-44.0f, 20.0f);
+        Vector2 boxSize = new Vector2(88.0f, 37.0f);
+        DrawRect(new Rect2(boxPos, boxSize), ReadoutBgColor, true);
+        DrawRect(new Rect2(boxPos, boxSize), speedNorm >= 0.78f ? MagentaZoneColor : ReadoutBorderColor, false, 1.5f);
+
         int roundedSpeed = Mathf.RoundToInt(CurrentSpeed);
         if (roundedSpeed != _lastRoundedSpeed)
         {
             _lastRoundedSpeed = roundedSpeed;
-            _speedText = roundedSpeed.ToString("000");
+            _speedText = roundedSpeed.ToString();
         }
-        DrawString(_fontBody, center + new Vector2(0, -18.0f), _speedText, HorizontalAlignment.Center, -1, 26, Colors.White);
+        DrawString(_fontOrbitron, center + new Vector2(-44.0f, 49f), _speedText, HorizontalAlignment.Center, 88.0f, 28, ReadoutTextColor);
+        DrawString(_fontPixel, center + new Vector2(-34.0f, 74.0f), "MPH", HorizontalAlignment.Center, 68.0f, 11, UnitColor);
 
-        // 6. Draw speed unit text ("MPH") below the center pin
-        string unitStr = "MPH";
-        DrawString(_fontPixel, center + new Vector2(0, 36.0f), unitStr, HorizontalAlignment.Center, -1, 11, UnitColor);
-
-        // 7. Draw tapered neon needle pointing to current speed
-        float clampedSpeed = Mathf.Clamp(CurrentSpeed, 0.0f, MaxSpeed);
-        float needleAngleDeg = 135.0f + (clampedSpeed / MaxSpeed) * 270.0f;
+        // Counterbalanced tapered needle drawn over the dial and readout frame, capped by the hub
+        float needleAngleDeg = StartAngleDeg + speedNorm * SweepAngleDeg;
         float needleAngleRad = Mathf.DegToRad(needleAngleDeg);
         Vector2 needleDir = new Vector2(Mathf.Cos(needleAngleRad), Mathf.Sin(needleAngleRad));
-        float needleLength = radius - 14.0f;
-
         Vector2 perp = new Vector2(-needleDir.Y, needleDir.X);
-        Vector2 p1 = center + perp * 3.5f;
-        Vector2 p2 = center - perp * 3.5f;
-        Vector2 p3 = center + needleDir * needleLength;
-        _needlePoints[0] = p1;
-        _needlePoints[1] = p2;
-        _needlePoints[2] = p3;
+        float tipLength = radius - 14.5f;
+        float tailLength = 13.0f;
+
+        _needlePoints[0] = center - needleDir * tailLength + perp * 2.6f;
+        _needlePoints[1] = center + needleDir * tipLength + perp * 0.7f;
+        _needlePoints[2] = center + needleDir * tipLength - perp * 0.7f;
+        _needlePoints[3] = center - needleDir * tailLength - perp * 2.6f;
         DrawPolygon(_needlePoints, _needleColors);
 
-        // 8. Center Pin (layered circles)
-        DrawCircle(center, 9.0f, NeedleColor);
-        DrawCircle(center, 4.0f, MajorTickColor);
+        _needleCorePoints[0] = center + perp * 1.1f;
+        _needleCorePoints[1] = center + needleDir * (tipLength - 3.0f);
+        _needleCorePoints[2] = center - perp * 1.1f;
+        DrawPolygon(_needleCorePoints, _needleCoreColors);
+
+        // Center hub cap
+        DrawCircle(center + new Vector2(1.0f, 1.5f), 8.5f, HubShadowColor);
+        DrawCircle(center, 8.0f, HousingBgColor);
+        DrawArc(center, 7.5f, 0.0f, Mathf.Tau, 24, NeedleColor, 2.0f, true);
+        DrawCircle(center, 3.2f, AmberZoneColor);
+    }
+}
+
+// A few edge strokes follow the road vanishing point. No extra scene texture or blur.
+internal partial class Slipstream : Control
+{
+    private float _phase;
+    private bool _active;
+    private readonly Vector2[] _rays = new Vector2[72];
+    private readonly Color[] _colors = new Color[36];
+    private static readonly Color Pink = Color.FromHtml("ff5798"), Cyan = Color.FromHtml("69eeff");
+    public override void _Ready()
+    {
+        ProcessMode = ProcessModeEnum.Pausable;
+        SetProcess(false);
+    }
+
+    public void SetActive(bool active)
+    {
+        if (_active == active) return;
+        _active = active;
+        _phase = 0;
+        SetProcess(active);
+        QueueRedraw();
+    }
+
+    public override void _Process(double delta)
+    {
+        _phase = (_phase + (float)delta * 2.7f) % 1;
+        QueueRedraw();
+    }
+
+    public override void _Draw()
+    {
+        if (!_active) return;
+        var origin = Size * new Vector2(0.5f, 0.44f);
+        for (int i = 0; i < 36; i++)
+        {
+            float t = (_phase + i * 0.618f) % 1;
+            var edge = new Vector2(i % 2, (i * 0.387f + 0.17f) % 1);
+            Vector2 ray = Size * edge - origin;
+            Color tint = i % 3 == 0 ? Colors.White : i % 2 == 0 ? Pink : Cyan;
+            tint.A = 0.52f * t;
+            Vector2 start = origin + ray * (0.64f + 0.37f * t);
+            Vector2 end = start + ray * (0.055f + 0.14f * t);
+            _rays[i * 2] = start;
+            _rays[i * 2 + 1] = end;
+            _colors[i] = tint;
+        }
+        DrawMultilineColors(_rays, _colors, 2f);
     }
 }

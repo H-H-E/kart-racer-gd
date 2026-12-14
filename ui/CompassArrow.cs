@@ -66,67 +66,19 @@ public partial class CompassArrow : Node3D
             return;
         }
 
-        if (TaxiMode.Instance == null)
+        // Match the HUD, including the local player's fare, radar and damage restrictions.
+        if (TaxiMode.Instance == null || !parentKart.ControlsEnabled || parentKart.BoardingProgress > 0 ||
+            !TaxiMode.Instance.TryGetObjectiveForKart(parentKart, out var target))
         {
             Visible = false;
             return;
         }
 
         _timeAccumulator += (float)delta;
-
-        // 1. Hover/floating animation
-        float hoverOffset = Mathf.Sin(_timeAccumulator * BobSpeed) * BobAmplitude;
+        float hoverOffset = AccessibilitySettings.ReducedMotion ? 0 : Mathf.Sin(_timeAccumulator * BobSpeed) * BobAmplitude;
         Position = new Vector3(0.0f, HoverHeight + hoverOffset, 0.0f);
-
-        Vector3 targetPos = Vector3.Zero;
-        Color arrowColor = new Color(0.0f, 0.95f, 1.0f); // Default Cyan
-
-        if (parentKart.ActivePassenger.HasValue)
-        {
-            Vector3 dest = TaxiMode.Instance.ActiveDestination;
-            targetPos = new Vector3(dest.X, GlobalPosition.Y, dest.Z);
-
-            var wealth = parentKart.ActivePassenger.Value.Wealth;
-            if (wealth == GameManager.CustomerWealth.Medium)
-                arrowColor = new Color(1.0f, 0.82f, 0.22f); // Amber
-            else if (wealth == GameManager.CustomerWealth.High)
-                arrowColor = new Color(1.0f, 0.0f, 0.5f); // Neon Pink
-
-            Visible = dest != Vector3.Zero;
-        }
-        else
-        {
-            // Find nearest active pickup zone
-            float nearestDist = float.MaxValue;
-            PickupZone nearestZone = null;
-
-            foreach (var child in TaxiMode.Instance.GetChildren())
-            {
-                if (child is PickupZone zone && GodotObject.IsInstanceValid(zone))
-                {
-                    float dist = GlobalPosition.DistanceSquaredTo(zone.GlobalPosition);
-                    if (dist < nearestDist)
-                    {
-                        nearestDist = dist;
-                        nearestZone = zone;
-                    }
-                }
-            }
-
-            if (nearestZone != null)
-            {
-                targetPos = new Vector3(nearestZone.GlobalPosition.X, GlobalPosition.Y, nearestZone.GlobalPosition.Z);
-                arrowColor = new Color(0.48f, 0.70f, 0.45f); // Green
-                Visible = true;
-            }
-            else
-            {
-                Visible = false;
-            }
-        }
-
-        if (!Visible)
-            return;
+        Vector3 targetPos = new(target.WorldPosition.X, GlobalPosition.Y, target.WorldPosition.Z);
+        Color arrowColor = target.Color;
 
         // Fade the cue out as the objective arrives so it never sits on top of the pickup or
         // drop-off marker it is pointing at.
@@ -137,6 +89,7 @@ public partial class CompassArrow : Node3D
             return;
         }
 
+        Visible = true;
         float alpha = Mathf.Lerp(0.16f, 0.44f, Mathf.Clamp((distance - HideWithinMeters) / (FullOpacityMeters - HideWithinMeters), 0.0f, 1.0f));
         if (GlobalPosition.DistanceSquaredTo(targetPos) > 0.2f)
         {

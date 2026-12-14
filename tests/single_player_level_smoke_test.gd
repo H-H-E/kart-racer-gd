@@ -16,6 +16,11 @@ func _run() -> void:
 		return
 
 	_scene_root = packed_scene.instantiate()
+	# Synthetic quotas and payouts must never become the player's records.
+	var profile_probe := preload("res://tests/harness/HarnessProbe.cs").new()
+	var profile := "res://artifacts/harness/single-player-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()]
+	profile_probe.call("ConfigureScene", _scene_root, 1337, profile)
+	profile_probe.free()
 	get_root().add_child(_scene_root)
 	await process_frame
 	await physics_frame
@@ -42,10 +47,29 @@ func _run() -> void:
 	_expect(await _wait_for_phase(mode, 2, 300), "countdown transitions into the active match phase")
 	_expect(bool(kart.call("GetControlsEnabled")), "driving controls unlock when the shift starts")
 	_expect(int(manager.call("GetRegisteredPlayerCount")) == 3, "one player and two AI rivals are registered")
+	var cab_path := "VisualContainer/NeonCabVisual/NeonCabSource"
+	var hero := kart.get_node(cab_path) as MeshInstance3D
+	var rival_a := _scene_root.get_node("100/" + cab_path) as MeshInstance3D
+	var rival_b := _scene_root.get_node("101/" + cab_path) as MeshInstance3D
+	var paint := (hero.mesh as ArrayMesh).surface_find_by_name("NCAB_MAT_Paint_Solar")
+	var bulb := (hero.mesh as ArrayMesh).surface_find_by_name("NCAB_MAT_Headlamp")
+	_expect(hero.mesh == rival_a.mesh and hero.mesh == rival_b.mesh, "rivals share the batched cab mesh")
+	_expect(hero.get_surface_override_material(paint) == null and rival_a.get_active_material(paint) != hero.get_active_material(paint)
+			and rival_b.get_active_material(paint) != rival_a.get_active_material(paint), "rival paint stays off the player cab")
+	_expect(hero.get_active_material(bulb) is ShaderMaterial and rival_a.get_active_material(bulb).get_shader_parameter("rival")
+			and not hero.get_active_material(bulb).get_shader_parameter("rival"), "only AI cabs have striped roof signs")
+	_expect(kart.get_node("VisualContainer/HeadlightLeft").visible, "player keeps the headlight beams")
+	for id in ["100", "101"]:
+		var rival := _scene_root.get_node(id)
+		for lamp in rival.find_children("*", "Light3D", true, false):
+			_expect(not lamp.is_visible_in_tree(), "AI uses emissive lenses without a live " + str(lamp.name))
 	_expect(bool(kart.get("IsLocalPlayer")), "scene kart is configured as the local player")
 	_expect(kart.get_node_or_null("CompassArrow") != null, "local player receives objective navigation")
 	_expect(int(mode.call("GetActivePickupCount")) > 0, "fare pickup zones are available")
 	_expect(int(kart.call("GetVehicleOptionCount")) >= 5, "garage exposes multiple vehicle options")
+	# Start from a non-default option even on a clean profile. The old visual
+	# must release its name before its replacement is added in the same frame.
+	kart.call("SetVehicleOption", 2)
 	kart.call("SetVehicleOption", 1)
 	await process_frame
 	_expect(kart.get_node_or_null("VisualContainer/VehicleOptionVisual") != null, "selected garage vehicle replaces the default cab visual")
@@ -82,6 +106,8 @@ func _run() -> void:
 	shell.call("BuyPitRepair")
 	_expect(int(manager.call("GetPlayerHealth", LOCAL_PLAYER_ID)) == 100, "pit repair restores taxi health")
 	_expect(int(manager.call("GetPlayerMoney", LOCAL_PLAYER_ID)) == bank_before_repair - 100, "pit repair spends earned cash")
+	var standings := shell.find_child("ResultStandingsLabel", true, false) as Label
+	_expect(standings.text.contains("BANK: $%d" % (bank_before_repair - 100)), "pit receipt updates the bank after spending")
 	var armor_button: Button = shell.find_child("PitArmorButton", true, false) as Button
 	_expect(armor_button != null and armor_button.visible, "garage storefront provides armor plating upgrade")
 	shell.call("BuyArmorUpgrade")
@@ -117,6 +143,7 @@ func _run() -> void:
 	await _finish()
 
 func _complete_fare(mode: Node, manager: Node, kart: RigidBody3D) -> bool:
+	var available := int(mode.call("GetActivePickupCount"))
 	var zone := _find_pickup(mode)
 	if zone == null:
 		_fail("No valid pickup zone remained for fare test")
@@ -128,6 +155,9 @@ func _complete_fare(mode: Node, manager: Node, kart: RigidBody3D) -> bool:
 		_fail("Passenger did not board inside pickup zone")
 		return false
 	_expect(kart.get_node_or_null("VisualContainer/PassengerInCab") != null, "boarding adds the visible passenger to the taxi cabin")
+	await process_frame
+	_expect(int(mode.call("GetActivePickupCount")) == available, "boarding replaces the consumed pickup")
+	_expect(mode.get_node_or_null("DropoffArea_1/Visual/HolographicArrow") != null, "local passenger receives a visible destination")
 
 	var destination: Vector3 = mode.call("GetPlayerDestination", LOCAL_PLAYER_ID)
 	if destination == Vector3.ZERO:
@@ -213,8 +243,7 @@ func _cleanup() -> void:
 	if current_scene == scene_to_free:
 		current_scene = null
 	scene_to_free.queue_free()
-	for _index in 60:
-		await process_frame
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
 	if probe != null:
 		probe.call("CollectManagedResources")
 		probe.free()

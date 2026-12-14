@@ -8,7 +8,8 @@ public partial class TaxiMode : Node3D
     public enum ObjectiveKind
     {
         Pickup,
-        Dropoff
+        Dropoff,
+        Repair
     }
 
     /// <summary>
@@ -312,13 +313,17 @@ public partial class TaxiMode : Node3D
         PickupZone bestZone = null;
         float bestScore = float.MinValue;
         float bestDistance = float.MaxValue;
+        bool blockedByDamage = false;
 
         foreach (PickupZone zone in _activeZones)
         {
             if (!GodotObject.IsInstanceValid(zone) || zone.IsQueuedForDeletion())
                 continue;
             if (health < 100 - zone.MaxAcceptableDamage)
+            {
+                blockedByDamage = true;
                 continue;
+            }
 
             float distance = kart.GlobalPosition.DistanceTo(zone.GlobalPosition);
             float score = -distance;
@@ -337,7 +342,21 @@ public partial class TaxiMode : Node3D
         }
 
         if (bestZone == null)
+        {
+            if (!blockedByDamage)
+                return false;
+            RepairShop nearestShop = TrackBuilder.Instance?.GetNearestRepairShop(kart.GlobalPosition);
+            if (nearestShop != null && GodotObject.IsInstanceValid(nearestShop))
+            {
+                target = new ObjectiveTarget(
+                    ObjectiveKind.Repair,
+                    nearestShop.GlobalPosition,
+                    kart.GlobalPosition.DistanceTo(nearestShop.GlobalPosition),
+                    new Color(0.0f, 0.92f, 1.0f, 1.0f));
+                return true;
+            }
             return false;
+        }
 
         target = new ObjectiveTarget(ObjectiveKind.Pickup, bestZone.GlobalPosition, bestDistance, WealthColor(bestZone.Wealth));
         return true;
@@ -587,6 +606,7 @@ public partial class TaxiMode : Node3D
 
         foreach (KeyValuePair<int, Area3D> entry in _playerDropoffAreas)
         {
+            if (entry.Key != localPeerId) continue;
             Area3D area = entry.Value;
             if (!GodotObject.IsInstanceValid(area))
                 continue;
@@ -595,7 +615,7 @@ public partial class TaxiMode : Node3D
                 continue;
 
             ObjectiveTarget target = default;
-            bool localObjective = entry.Key == localPeerId && TryGetObjectiveForKart(localKart, out target) &&
+            bool localObjective = TryGetObjectiveForKart(localKart, out target) &&
                 target.Kind == ObjectiveKind.Dropoff && target.WorldPosition.DistanceSquaredTo(area.GlobalPosition) < 0.01f;
             visual.Visible = localObjective;
             if (!localObjective)
@@ -694,19 +714,29 @@ public partial class TaxiMode : Node3D
             oldArea.QueueFree();
         }
 
-        // Color based on wealth
-        Color markerColor = WealthColor(wealth);
-        Color beaconColor = new(markerColor.R, markerColor.G, markerColor.B, 0.30f);
-
         // Create Drop-off Area3D
         var area = new Area3D { Name = $"DropoffArea_{peerId}", Monitoring = true, Monitorable = false };
         var shape = new CollisionShape3D { Name = "CollisionShape" };
         shape.Shape = new CylinderShape3D { Radius = 6.0f, Height = 4.0f };
         area.AddChild(shape);
 
+        // All fares need a trigger. Only the local driver sees this marker.
+        if (IsLocalPlayer(peerId))
+            AddDropoffVisual(area, WealthColor(wealth));
+
+        area.BodyEntered += (body) => OnDropoffAreaEntered(body, peerId);
+        area.BodyExited += (body) => OnDropoffAreaExited(body, peerId);
+        AddChild(area);
+        area.GlobalPosition = position;
+        _playerDropoffAreas[peerId] = area;
+    }
+
+    private static void AddDropoffVisual(Area3D area, Color markerColor)
+    {
+        Color beaconColor = new(markerColor.R, markerColor.G, markerColor.B, 0.30f);
         // A thin perimeter and brackets retain the interaction radius without
         // painting an opaque disc over the road or the arriving kart.
-        var visual = new Node3D { Name = "Visual", Visible = IsLocalPlayer(peerId) };
+        var visual = new Node3D { Name = "Visual" };
         area.AddChild(visual);
 
         var beaconMesh = new TorusMesh
@@ -761,13 +791,6 @@ public partial class TaxiMode : Node3D
             Position = new Vector3(0.0f, 4.0f, 0.0f)
         };
         visual.AddChild(arrow);
-
-        area.BodyEntered += (body) => OnDropoffAreaEntered(body, peerId);
-        area.BodyExited += (body) => OnDropoffAreaExited(body, peerId);
-
-        AddChild(area);
-        area.GlobalPosition = position;
-        _playerDropoffAreas[peerId] = area;
     }
 
     private void OnDropoffAreaEntered(Node body, int peerId)
@@ -798,6 +821,7 @@ public partial class TaxiMode : Node3D
     private void UpdateDropoffSettles(float dt)
     {
         using var perf = PerfProbe.Measure(PerfHotspot.TaxiDropoffSettles);
+        if (_settlingDropoffs.Count == 0) return;
         foreach (int peerId in _settlingDropoffs.Keys.ToArray())
         {
             Kart kart = _settlingDropoffs[peerId];

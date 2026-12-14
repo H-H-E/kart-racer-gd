@@ -1,104 +1,79 @@
 using Godot;
 
 /// <summary>
-/// Boost / repair / score pickup that sits in a lane on the endless road.
-/// Burnout Paradise style: you weave through traffic to snag it.
+/// A pickup's native scene is loaded with the road geometry. Plain managed
+/// state keeps first-use Godot script registration off the streaming frame.
 /// </summary>
-public partial class EndlessRoadPickup : Area3D
+internal sealed class EndlessRoadPickup
 {
     public enum PickupKind { Boost, Repair, Score }
 
-    [Export] public PickupKind Kind = PickupKind.Boost;
-    [Export] public int ScoreValue = 250;
+    private static readonly Color[] ColorsByKind =
+    {
+        new(0.15f, 0.75f, 1.0f),
+        new(0.2f, 1.0f, 0.4f),
+        new(1.0f, 0.82f, 0.15f)
+    };
+    private static readonly string[] LabelsByKind = { "BOOST", "REPAIR", "SCORE" };
 
-    private Node3D _visual;
-    private bool _collected;
+    private readonly Area3D _area;
+    private readonly Node3D _visual;
+    private readonly PickupKind _kind;
     private float _pulseTime;
+    private bool _collected;
 
-    public bool IsAvailable => !_collected && IsInsideTree();
-
-    public void Configure(PickupKind kind, int scoreValue = 250)
+    public EndlessRoadPickup(PackedScene scene, StandardMaterial3D material, PickupKind kind)
     {
-        Kind = kind;
-        ScoreValue = scoreValue;
-        BuildVisual();
+        _kind = kind;
+        _area = scene.Instantiate<Area3D>();
+        _visual = _area.GetNode<Node3D>("Visual");
+        _visual.GetNode<MeshInstance3D>("PickupMesh").MaterialOverride = material;
+        Color color = ColorsByKind[(int)kind];
+        // The emissive ring marks the pickup without introducing the first
+        // moving omni light and its shader variant into the highway view.
+        _visual.GetNode<MeshInstance3D>("PickupRing").MaterialOverride = material;
+        var label = _visual.GetNode<Label3D>("PickupLabel");
+        label.Modulate = color;
+        label.Text = LabelsByKind[(int)kind];
+        _area.BodyEntered += Collect;
     }
 
-    public override void _Ready()
+    public static StandardMaterial3D CreateMaterial(PickupKind kind)
     {
-        Monitoring = true;
-        Monitorable = false;
-        CollisionLayer = 0;
-        CollisionMask = 1;
-        if (GetChildCount() == 0)
-            BuildVisual();
-        BodyEntered += OnBodyEntered;
+        Color color = ColorsByKind[(int)kind];
+        return new StandardMaterial3D { AlbedoColor = color, EmissionEnabled = true, Emission = color * 0.7f };
     }
 
-    private void BuildVisual()
+    public void Place(Node3D chunk, Vector3 position)
     {
-        foreach (Node c in GetChildren())
-            if (c.Name == "Visual" || c.Name == "CollisionShape")
-                c.QueueFree();
-        var shape = new CollisionShape3D { Name = "CollisionShape", Shape = new BoxShape3D { Size = new Vector3(1.6f, 1.6f, 1.6f) } };
-        AddChild(shape);
-        _visual = new Node3D { Name = "Visual" };
-        AddChild(_visual);
-        Color color = Kind switch
-        {
-            PickupKind.Repair => new Color(0.2f, 1.0f, 0.4f),
-            PickupKind.Score => new Color(1.0f, 0.82f, 0.15f),
-            _ => new Color(0.15f, 0.75f, 1.0f)
-        };
-        var mat = new StandardMaterial3D { AlbedoColor = color, EmissionEnabled = true, Emission = color * 0.7f, Transparency = BaseMaterial3D.TransparencyEnum.Alpha };
-        _visual.AddChild(new MeshInstance3D
-        {
-            Name = "PickupMesh",
-            Mesh = new BoxMesh { Size = new Vector3(1.0f, 1.0f, 1.0f) },
-            MaterialOverride = mat,
-            Position = new Vector3(0, 0.7f, 0),
-            Rotation = new Vector3(0.48f, 0.0f, 0.48f)
-        });
-        _visual.AddChild(new OmniLight3D
-        {
-            Name = "PickupLight",
-            LightColor = color,
-            LightEnergy = 0.45f,
-            OmniRange = 4.0f,
-            ShadowEnabled = false,
-            Position = new Vector3(0, 0.9f, 0)
-        });
-        string label = Kind switch { PickupKind.Repair => "REPAIR", PickupKind.Score => "SCORE", _ => "BOOST" };
-        _visual.AddChild(new Label3D { Name = "PickupLabel", Text = label, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, NoDepthTest = true, FontSize = 18, Modulate = color, Position = new Vector3(0, 1.9f, 0) });
+        _area.Position = position;
+        chunk.AddChild(_area, forceReadableName: true);
     }
 
-    public override void _Process(double delta)
+    public bool Animate(float delta)
     {
-        if (_visual != null && !_collected)
-        {
-            _pulseTime += (float)delta;
-            _visual.RotateY((float)delta * 1.6f);
-            _visual.Position = new Vector3(0.0f, Mathf.Sin(_pulseTime * 3.0f) * 0.1f, 0.0f);
-        }
+        if (_collected)
+            return false;
+
+        _pulseTime += delta;
+        _visual.RotateY(delta * 1.6f);
+        _visual.Position = new Vector3(0, Mathf.Sin(_pulseTime * 3.0f) * 0.1f, 0);
+        return true;
     }
 
-    private void OnBodyEntered(Node body)
+    private void Collect(Node3D body)
     {
-        if (_collected || body is not Kart)
+        if (_collected || body is not Kart || EndlessRoadMode.Instance is not { Health: > 0 } mode)
             return;
-        if (Multiplayer.HasMultiplayerPeer() && !Multiplayer.IsServer())
+        if (_area.Multiplayer.HasMultiplayerPeer() && !_area.Multiplayer.IsServer())
             return;
         _collected = true;
-        var mode = EndlessRoadMode.Instance;
-        if (mode == null) { QueueFree(); return; }
-        switch (Kind)
+
+        switch (_kind)
         {
             case PickupKind.Boost:
                 mode.AddScore(75);
-                // Top up boost charge via reflection-safe path: just add score and let boost recharge tick;
-                // also directly bump mode's Boost through its public recharge by setting a one-shot bonus via AddScore path.
-                // Proper boost refill:
-                mode.Boost = Mathf.Min(mode.Settings.BoostMaxCharge, mode.Boost + 0.45f);
+                mode.AddBoost(0.45f);
                 AudioManager.Instance?.PlayLocal(AudioManager.Cue.WeaponPickup, -3.0f, 1.15f);
                 break;
             case PickupKind.Repair:
@@ -107,12 +82,12 @@ public partial class EndlessRoadPickup : Area3D
                 AudioManager.Instance?.PlayLocal(AudioManager.Cue.WeaponPickup, -3.0f, 0.95f);
                 break;
             case PickupKind.Score:
-                mode.AddScore(ScoreValue);
+                mode.AddScore(300);
                 AudioManager.Instance?.PlayLocal(AudioManager.Cue.WeaponPickup, -3.0f, 1.25f);
                 break;
         }
-        Visible = false;
-        Monitoring = false;
-        QueueFree();
+
+        _area.Visible = false;
+        _area.QueueFree();
     }
 }

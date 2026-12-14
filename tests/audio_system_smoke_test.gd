@@ -42,13 +42,42 @@ func _run() -> void:
 	_expect(kart != null and kart.get_node_or_null("VehicleAudio") != null, "kart has positional vehicle audio controller")
 	_expect(audio_manager.get_node_or_null("CityTraffic") != null, "city ambience player is active")
 	_expect(_has_music(audio_manager, "PTX_01_MeterGlow_B.ogg"), "main menu selects Meter Glow B")
+	_expect(kart.get_node_or_null("VehicleAudio/MeterMotor") == null, "no synth in the menu")
 
 	var shell: Node = _scene_root.get_node_or_null("RetroNeonCabShell")
+	_expect(shell != null, "game shell exists")
 	if shell != null:
+		# Enter the highway first. A previous solo game sets IsLocalPlayer on the baked cab.
+		shell.call("StartEndlessRoadWithSeed", 1337)
+		await process_frame
+		await process_frame
+		var highway := kart.get_node_or_null("VehicleAudio/MeterMotor") as AudioStreamPlayer
+		_expect(highway != null and highway.playing, "direct highway start activates the cab")
+		shell.call("ExitToMainMenu")
+		await process_frame
 		shell.call("StartRun")
 		await process_frame
 		await process_frame
 		_expect(_has_music(audio_manager, "PTX_03_FlagfallFever_B.ogg"), "gameplay starts with Flagfall Fever B")
+		var motor := kart.get_node_or_null("VehicleAudio/MeterMotor") as AudioStreamPlayer
+		_expect(motor != null and motor.playing and motor.bus == &"Vehicles" and motor.stream is AudioStreamGenerator, "local motor streams on Vehicles")
+		_expect(_scene_root.find_children("MeterMotor", "AudioStreamPlayer", true, false).size() == 1, "rivals don't duplicate the instrument")
+		if motor != null:
+			paused = true
+			await process_frame
+			_expect(motor.stream_paused, "motor follows pause")
+			paused = false
+			await process_frame
+			_expect(motor.playing and not motor.stream_paused, "motor resumes")
+			shell.call("ExitToMainMenu")
+			await process_frame
+			await process_frame
+			_expect(not motor.playing, "motor stops on menu return")
+
+	var probe := load("res://tests/harness/MeterMotorProbe.cs").new() as Node
+	var preview := OS.get_cmdline_user_args().has("--render-motor")
+	_expect(probe.call("CheckMotor", preview), "motor pitch, transposition, dynamics and stereo output")
+	probe.free()
 
 	await _finish()
 
@@ -100,8 +129,7 @@ func _cleanup() -> void:
 	if current_scene == scene_to_free:
 		current_scene = null
 	scene_to_free.queue_free()
-	for _index in 60:
-		await process_frame
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
 	if probe != null:
 		probe.call("CollectManagedResources")
 		probe.free()

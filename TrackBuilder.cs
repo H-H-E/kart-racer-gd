@@ -152,9 +152,16 @@ public partial class TrackBuilder : Node3D
     /// </summary>
     public void SetEndlessPresentation(bool active)
     {
-        Node3D depot = GetNodeOrNull<Node3D>("TaxiDepot");
-        if (depot != null)
-            depot.Visible = !active;
+        // The highway has its own road and barriers. Hiding only the depot
+        // left the city's south collision wall across the highway at ~94 m.
+        Visible = !active;
+        ProcessMode = active ? ProcessModeEnum.Disabled : ProcessModeEnum.Inherit;
+        if (GetNodeOrNull<CsgBox3D>("../Ground") is { } ground)
+        {
+            ground.Visible = !active;
+            ground.UseCollision = !active;
+        }
+        GetNodeOrNull<DistantSkyline>("../DistantSkyline")?.SetHighway(active);
     }
 
 
@@ -215,12 +222,13 @@ public partial class TrackBuilder : Node3D
         GenerateCurbs();
         GenerateCrosswalks();
         GenerateTrackLights();
-        FlushInstancedBatches();
 
         LoadBuildingScenes();
         GenerateRepairShops();
         PlaceBuildings();
         PlaceDecorations();
+        GenerateStreetPalms();
+        FlushInstancedBatches();
         FlushSceneMeshBatches();
         GenerateNeonLandmarks();
     }
@@ -458,10 +466,17 @@ public partial class TrackBuilder : Node3D
     public List<Vector3> BuildStreetRoute(Vector3 from, Vector3 to)
     {
         var route = new List<Vector3>();
+        FillStreetRoute(from, to, route);
+        return route;
+    }
+
+    internal void FillStreetRoute(Vector3 from, Vector3 to, List<Vector3> route)
+    {
+        route.Clear();
         if (_intersectionPositions.Count == 0)
         {
             route.Add(to);
-            return route;
+            return;
         }
 
         (int startColumn, int startRow) = GetNearestIntersectionCoordinates(from);
@@ -485,8 +500,6 @@ public partial class TrackBuilder : Node3D
 
         if (route.Count == 0 || route[^1].DistanceSquaredTo(to) > 0.25f)
             route.Add(new Vector3(to.X, 0.1f, to.Z));
-
-        return route;
     }
 
     private (int Column, int Row) GetNearestIntersectionCoordinates(Vector3 position)
@@ -928,7 +941,13 @@ public partial class TrackBuilder : Node3D
         {
             Name = name,
             Multimesh = multimesh,
-            MaterialOverride = material
+            MaterialOverride = material,
+            // Flat paint and asphalt still receive shadows. Only the raised
+            // street furniture needs to enter the sun's shadow maps.
+            CastShadow = transforms == _roadBatch || transforms == _intersectionBatch ||
+                         transforms == _laneMarkerBatch || transforms == _crosswalkBatch
+                ? GeometryInstance3D.ShadowCastingSetting.Off
+                : GeometryInstance3D.ShadowCastingSetting.On
         };
         AddChild(batchNode);
         _instancedBatchNodes.Add(batchNode);
@@ -1228,8 +1247,80 @@ public partial class TrackBuilder : Node3D
             building.Name = $"BuildingBlock{lot.Column:00}_{lot.Row:00}_{lot.Slot:00}_{buildingIndex:000}";
         }
 
+        AddStreetCanopy(lot, bounds);
         AddBuildingCollision(bounds, buildingIndex);
         return true;
+    }
+
+    private void AddStreetCanopy(BuildingLot lot, Aabb bounds)
+    {
+        // Each corner faces a different street. Reuse the trim and lamp
+        // batches so the marquees need no extra nodes, lights or draws.
+        if (lot.Slot >= 4 || bounds.Size.Y < 3.4f) return;
+        Vector3 outwards = lot.Slot switch
+        {
+            0 => Vector3.Forward,
+            1 => Vector3.Right,
+            2 => Vector3.Left,
+            _ => Vector3.Back
+        };
+        Vector3 across = Vector3.Up.Cross(outwards);
+        float width = Mathf.Min(6.2f, across.Abs().Dot(bounds.Size) * 0.78f);
+        float depth = outwards.Abs().Dot(bounds.Size);
+        if (width < 3.1f || depth < 3.0f) return;
+        float height = Mathf.Min(3.7f, bounds.Size.Y * 0.85f);
+        Vector3 face = bounds.GetCenter() + outwards * (depth * 0.5f);
+        face.Y = height;
+        Vector3 span = across.Abs() * width;
+        Vector3 canopy = span + outwards.Abs() * 2.0f + Vector3.Up * 0.20f;
+        Vector3 center = face - outwards * 0.32f;
+        Vector3 trimSize = span + outwards.Abs() * 0.13f + Vector3.Up * 0.16f;
+        Vector3 trimCenter = face + outwards * 0.71f;
+        var roofBounds = new Aabb(center - canopy * 0.5f, canopy);
+        var trimBounds = new Aabb(trimCenter - trimSize * 0.5f, trimSize);
+        var area = Footprint.FromBounds(roofBounds.Merge(trimBounds));
+        if (!BlockFootprint(lot.Column, lot.Row).Contains(area) || _repairShopFootprints.Any(shop => shop.Intersects(area)))
+            return;
+
+        var fascia = (lot.Column + lot.Row + lot.Slot) % 2 == 0 ? _lightHeadBatch : _lightHeadAltBatch;
+        _lightPoleBatch.Add(CreateScaledUnitBoxTransform(canopy, center));
+        fascia.Add(CreateScaledUnitBoxTransform(trimSize, trimCenter));
+        // Anchor both ends even on the recessed fronts of the warehouse kit.
+        for (int side = -1; side <= 1; side += 2)
+        {
+            Vector3 post = face + across * (side * (width * 0.5f - 0.22f)) - outwards * 0.12f;
+            post.Y = height * 0.5f;
+            _lightPoleBatch.Add(CreateScaledUnitBoxTransform(new Vector3(0.18f, height, 0.18f), post));
+        }
+    }
+
+    private void GenerateStreetPalms()
+    {
+        // The skyline follows the camera. Street trees belong to the static
+        // blocks, so they stay anchored at corners and hide with the city.
+        using var rng = new RandomNumberGenerator { Seed = _rng.Seed + 317 };
+        var palms = new List<Transform3D>();
+        for (int row = 0; row < CityRowCount(); row++)
+        for (int column = 0; column < CityColumnCount(); column++)
+        {
+            var block = BlockFootprint(column, row);
+            if (block.Max.X - block.Min.X < 9f || block.Max.Y - block.Min.Y < 9f) continue;
+            for (int corner = 0; corner < 2; corner++)
+            {
+                bool east = (row + column + corner) % 2 == 0;
+                float x = east ? block.Max.X - 0.86f : block.Min.X + 0.86f;
+                float z = corner == 0 ? block.Min.Y + 4f : block.Max.Y - 4f;
+                var center = new Vector2(x, z);
+                var trunk = new Footprint(center - Vector2.One, center + Vector2.One);
+                if (_repairShopFootprints.Any(shop => shop.Intersects(trunk))) continue;
+                float scale = rng.RandfRange(0.84f, 1.26f);
+                var basis = new Basis(Vector3.Up, rng.RandfRange(0f, Mathf.Tau)) * Basis.FromScale(Vector3.One * scale);
+                palms.Add(new Transform3D(basis, new Vector3(x, -0.10f, z)));
+            }
+        }
+        DistantSkyline.AddPalmBand(this, "StreetPalms", palms,
+            new Aabb(new Vector3(CityMinX() - 6f, -1f, CityMinZ() - 6f),
+                new Vector3(CityWidth() + 12f, 16f, CityDepth() + 12f)));
     }
 
     private void WarnBuildingCapacity(int requested, int generated, int candidateCapacity)

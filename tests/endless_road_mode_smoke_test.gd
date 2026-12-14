@@ -1,130 +1,103 @@
 extends SceneTree
 
+var failed := false
+
 func _initialize() -> void:
 	call_deferred("_run")
 
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		failed = true
+		push_error("FAIL: " + message)
+
 func _run() -> void:
-	# Smoke test needs the main scene so autoloads (EndlessRoadMode, AudioManager, etc.) exist.
-	var packed := load("res://default_3d.tscn") as PackedScene
-	if packed == null:
-		_fail("Unable to load default_3d.tscn")
-		return
-	var scene_root: Node = packed.instantiate()
-	get_root().add_child(scene_root)
+	var scene := preload("res://default_3d.tscn").instantiate()
+	var probe := preload("res://tests/harness/HarnessProbe.cs").new()
+	var profile := "res://artifacts/harness/motion-%d" % Time.get_ticks_usec()
+	probe.call("ConfigureScene", scene, 1337, profile)
+	var path := profile + "/pain_taxi_records.json"
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string('{"BestEndlessDistance":5000,"BestEndlessDistanceBySeed":{"1337":5000}}')
+	file.close()
+	root.add_child(scene)
+	current_scene = scene
 	await process_frame
 	await process_frame
-	var mode: Node = get_root().get_node_or_null("EndlessRoadMode")
-	if mode == null:
-		# Also try scene-local lookup
-		mode = scene_root.get_node_or_null("EndlessRoadMode")
-	if mode == null:
-		_fail("EndlessRoadMode not found (autoload or scene)")
-		return
-	var settings = mode.get("Settings")
-	if settings == null:
-		_fail("EndlessRoadSettings is null")
-		return
-	# The RetroNeonCabShell pauses the tree on the main menu; unpause so the
-	# mode's _Process tick (countdown, running) advances.
-	paused = false
-	# StartRun/ResetRun take an optional int? and are not exposed to GDScript
-	# by the 4.6 C# source generator — drive the run through RestartRun instead.
-	mode.set("RunSeed", 42)
-	mode.call("RestartRun")
-	var state: int = int(mode.get("State"))
-	if state != 1: # Countdown
-		_fail("Expected Countdown after RestartRun, got %s" % str(state))
-		return
-	# Wait wall-clock (headless frames run faster than 60fps) for countdown -> Running.
-	if not await _wait_for_state(mode, 2, 8000): # Running
-		_fail("Never reached Running (state=%s)" % str(int(mode.get("State"))))
-		return
-	# Let the run accumulate distance, then sanity-check the runtime state.
-	await _wait_ms(2000)
-	var score: int = int(mode.get("Score"))
-	var health: float = float(mode.get("Health"))
-	var boost: float = float(mode.get("Boost"))
-	var distance: float = float(mode.get("DistanceMeters"))
-	if distance <= 0.0:
-		_fail("Distance never grew: %.2f" % distance)
-		return
-	if health < 0 or health > 110:
-		_fail("Health is out of bounds: %s" % str(health))
-		return
-	if boost < 0 or boost > 1.1:
-		_fail("Boost is out of bounds: %s" % str(boost))
-		return
-	if score < 0:
-		_fail("Score is negative")
-		return
-	# Impact -> recovery -> running loop: a Crash (2) must dent health, enter
-	# ImpactRecovery, then return to Running with the lower health.
-	mode.call("ApplyImpact", 2) # Kart.ImpactSeverity.Crash
-	if int(mode.get("State")) != 3: # ImpactRecovery
-		_fail("Expected ImpactRecovery after ApplyImpact, got %s" % str(int(mode.get("State"))))
-		return
-	if float(mode.get("Health")) >= health:
-		_fail("Health did not drop after Crash impact")
-		return
-	if not await _wait_for_state(mode, 2, 4000): # back to Running
-		_fail("Never recovered to Running (state=%s)" % str(int(mode.get("State"))))
-		return
-	print("OK EndlessRoad smoke passed (state=%s score=%s health=%.1f boost=%.2f dist=%.1f)" % [
-		str(int(mode.get("State"))), str(score), float(mode.get("Health")), boost, distance])
-	await _cleanup(scene_root, mode)
-	_finish()
-
-func _cleanup(scene_root: Node, mode: Node) -> void:
-	var shell := scene_root.get_node_or_null("RetroNeonCabShell") as Node
-	if shell != null and shell.has_method("ExitToMainMenu"):
+	var shell := scene.get_node("RetroNeonCabShell")
+	var kart := scene.get_node("Kart") as RigidBody3D
+	var mode := root.get_node("EndlessRoadMode")
+	var normal := 0.0
+	for boost in [false, true]:
+		shell.call("StartEndlessRoadWithSeed", 1337)
+		_check(int(mode.get("State")) == 1 and mode.get("DistanceMeters") == 0.0, "fresh countdown")
+		var start := kart.global_position.z
+		for tick in 300:
+			await physics_frame
+			if int(mode.get("State")) == 2:
+				break
+		_check(int(mode.get("State")) == 2, "countdown finishes")
+		if boost:
+			Input.action_press("boost")
+		for tick in 60:
+			await physics_frame
+			if tick == 30:
+				var jets := kart.get_node("VisualContainer/DrivingVfx/ExhaustGlow") as MeshInstance3D
+				_check(jets.visible == boost, "twin jets signal boost and stay off at cruise")
+		Input.action_release("boost")
+		await process_frame # Sample after the mode has processed the final physics tick.
+		var travel := kart.global_position.z - start
+		var speed := kart.linear_velocity.length()
+		print("boost=%s actual=%.3fm reported=%.3fm speed=%.3fm/s reported=%.3fm/s charge=%.3f" % [
+			boost, travel, mode.get("DistanceMeters"), speed, mode.get("CurrentSpeedMps"), mode.get("Boost")])
+		_check(absf(mode.get("DistanceMeters") - travel) < 0.01, "metres follow road position")
+		_check(absf(mode.get("CurrentSpeedMps") - speed) < 0.01, "speed follows cab")
+		if boost:
+			_check(mode.get("Boost") < 0.8 and travel > normal * 1.1, "boost buys real ground")
+		else:
+			normal = travel
+			_check(normal > 1.0, "unassisted launch moves")
+			kart.freeze = true
+			kart.linear_velocity = Vector3.ZERO
+			# Jolt completes the already submitted step before freezing.
+			await physics_frame
+			await physics_frame
+			var stopped := kart.global_position.z - start
+			for tick in 60:
+				await physics_frame
+			print("stationary actual=%.3fm reported=%.3fm" % [kart.global_position.z - start, mode.get("DistanceMeters")])
+			_check(is_equal_approx(stopped, kart.global_position.z - start) and absf(mode.get("DistanceMeters") - stopped) < 0.01, "stopped cab earns no distance")
+			kart.freeze = false
+		var health: float = mode.get("Health")
+		mode.call("ApplyImpact", 2)
+		_check(int(mode.get("State")) == 3 and mode.get("Health") < health, "crash costs health")
+		for tick in 90:
+			await physics_frame
+		_check(int(mode.get("State")) == 2, "recovery returns control")
+		if boost:
+			for tick in 75:
+				await physics_frame
+			var at_crash := kart.global_position.z - start
+			mode.set("Health", 1.0)
+			mode.call("ApplyImpact", 2)
+			for tick in 90:
+				await physics_frame
+			var result: Dictionary = shell.call("ObserveHarnessState")
+			_check(result.screen == "results" and result.mode == "endless", "wreck keeps the correct mode")
+			print("fatal impact at %.3fm, results %.3fm" % [at_crash, result.distance_meters])
+			_check(absf(result.distance_meters - at_crash) < 0.01, "wreck animation earns no distance")
+			var saved: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+			var bests: Dictionary = saved.BestEndlessDistanceBySeed
+			_check(saved.BestEndlessDistance == 5000 and bests["1337"] == 5000, "legacy records and unlocks survive")
+			_check(bests.size() == 2 and bests.values().has(float(roundi(result.distance_meters))), "new road best matches results")
 		shell.call("ExitToMainMenu")
-	var director := get_root().find_child("EndlessRoadDirector", true, false) as Node
-	if director != null and director.has_method("Deactivate"):
-		director.call("Deactivate")
-	if mode != null and mode.has_method("ResetRun"):
-		mode.call("ResetRun")
-	# Hardened audio teardown, matching the other smoke tests: stop and release every player
-	# before freeing the manager, then drain the managed finalizer waves. Without this, audio
-	# playbacks can still be alive at exit and the runner reports leaked resources.
-	var probe_script: Script = load("res://tests/harness/HarnessProbe.cs")
-	var probe := probe_script.new() as Node if probe_script != null else null
-	if probe != null:
-		get_root().add_child(probe)
-		probe.call("ReleaseAudioManagerResources")
-	var audio_manager := get_root().get_node_or_null("AudioManager") as Node
-	if audio_manager != null:
-		audio_manager.free()
-	var scene_to_free := scene_root
-	if current_scene == scene_to_free:
-		current_scene = null
-	scene_to_free.queue_free()
-	for _index in 20:
 		await process_frame
-	if probe != null:
-		probe.call("CollectManagedResources")
-		probe.free()
-
-func _wait_ms(ms: int) -> void:
-	var start := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - start < ms:
-		await process_frame
-
-func _wait_for_state(mode: Node, wanted: int, timeout_ms: int) -> bool:
-	var start := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - start < timeout_ms:
-		await process_frame
-		if int(mode.get("State")) == wanted:
-			return true
-		if int(mode.get("State")) == 4 or int(mode.get("State")) == 5: # GameOver / Results
-			return false
-	return false
-
-func _fail(message: String) -> void:
-	push_error("FAIL: %s" % message)
-	quit(1)
-
-func _finish() -> void:
-	if get_meta("failed", false):
-		quit(1)
-	else:
-		quit(0)
+	probe.call("ReleaseAudioManagerResources")
+	root.get_node("AudioManager").queue_free()
+	current_scene = null
+	scene.queue_free()
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
+	probe.call("CollectManagedResources")
+	probe.free()
+	if not failed:
+		print("OK EndlessRoad smoke passed")
+	quit(1 if failed else 0)

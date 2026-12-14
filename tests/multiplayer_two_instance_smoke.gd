@@ -100,6 +100,16 @@ func _shutdown(exit_code: int) -> void:
 	await tree.process_frame
 	await tree.process_frame
 	var scene := tree.current_scene
+	# This runner normally lives below GameManager. Keep it alive while the
+	# peer scene and the audio callbacks that reference its players drain.
+	reparent(tree.root)
+	var probe := preload("res://tests/harness/HarnessProbe.cs").new()
+	probe.call("ReleaseAudioManagerResources")
+	tree.root.get_node("AudioManager").queue_free()
 	if scene != null:
-		scene.free()
+		tree.current_scene = null
+		scene.queue_free()
+	await tree.create_timer(0.35, true, false, true).timeout
+	probe.call("CollectManagedResources")
+	probe.free()
 	tree.quit(exit_code)
