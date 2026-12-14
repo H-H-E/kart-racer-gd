@@ -19,7 +19,10 @@ public enum PerfHotspot
     EndlessChunkCreate,
     EndlessChunkPopulate,
     EndlessTrafficDrive,
-    EndlessRivalProcess
+    EndlessRivalProcess,
+    MusicChange,
+    EndlessHazardSpawn,
+    EndlessRivalSpawn
 }
 
 public enum PerfEvent
@@ -67,6 +70,7 @@ public static class PerfProbe
     private static readonly long[] Events = new long[Enum.GetValues<PerfEvent>().Length];
 
     public static bool Enabled { get; set; }
+    internal static long ElapsedTicks(PerfHotspot hotspot) => TotalTicks[(int)hotspot];
 
     public static PerfScope Measure(PerfHotspot hotspot) => new(hotspot);
 

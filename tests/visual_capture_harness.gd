@@ -257,7 +257,9 @@ func _apply_state_logic(state_name: String, shell: Node, kart: RigidBody3D, came
 			kart.set("IsAI", true)
 			if kart.has_method("SetControlsEnabled"): kart.call("SetControlsEnabled", true)
 			kart.linear_velocity = kart.global_transform.basis.z.normalized() * 20.0 + kart.global_transform.basis.x.normalized() * 6.0
-			kart.call("SetAIInput", 1.0, -1.0, true)
+			# Turn away from the initial lateral slide so the handbrake sustains
+			# a drift through a burst instead of straightening into a hard stop.
+			kart.call("SetAIInput", 1.0, 0.6, true)
 			var elapsed_ticks := 0
 			for _tick in 120:
 				await physics_frame
@@ -738,15 +740,23 @@ func _teardown_and_quit() -> void:
 	if multiplayer_manager != null and multiplayer_manager.has_method("Disconnect"):
 		multiplayer_manager.call("Disconnect")
 	var endless := get_root().get_node_or_null("EndlessRoadMode")
-	if endless != null and endless.has_method("ResetRun"): endless.call("ResetRun", _seed)
+	if endless != null and endless.has_method("ResetRun"): endless.call("ResetRun")
 	_teardown_scene()
 	_stop_audio_players(get_root())
+	# The scene probe is queued for deletion. Keep a separate bridge alive
+	# through the last audio mix and the managed finalizer passes.
+	var cleanup_probe := preload("res://tests/harness/HarnessProbe.cs").new()
+	cleanup_probe.call("ReleaseAudioManagerResources")
 	var audio_manager := get_root().get_node_or_null("AudioManager")
 	if audio_manager != null: audio_manager.queue_free()
 	# Audio playbacks are released by the audio server over several frames after the streams are
 	# stopped and nulled. A short settle lets the runner see them as leaked resources, so wait
 	# long enough for teardown to finish before quitting.
-	for _frame in 20: await process_frame
+	for _frame in 20:
+		OS.delay_msec(8)
+		await process_frame
+	cleanup_probe.call("CollectManagedResources")
+	cleanup_probe.free()
 	var cleanup_complete := not is_instance_valid(_scene_to_check) and not is_instance_valid(audio_manager)
 	var result := {"schema_version": RESULT_SCHEMA_VERSION, "run_id": _run_id, "state": _state if _suite.is_empty() else _suite, "status": "passed" if _exit_code == 0 and _errors.is_empty() else "failed", "errors": _errors, "assertions": _assertions, "artifacts": _artifacts, "observations": _observations, "cleanup_complete": cleanup_complete, "seed": _seed, "setup_mode": _setup_mode, "duration_ms": (Time.get_ticks_usec() - _started_usec) / 1000.0}
 	result["resolution"] = {"width": _resolution.x, "height": _resolution.y}

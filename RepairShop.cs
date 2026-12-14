@@ -83,14 +83,8 @@ public partial class RepairShop : Area3D
             Emission = new Color(0.06f, 0.48f, 0.62f),
             Roughness = 0.85f
         };
-        var postMaterial = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.05f, 0.05f, 0.10f),
-            EmissionEnabled = true,
-            Emission = new Color(0.02f, 0.02f, 0.04f),
-            Roughness = 0.55f,
-            Metallic = 0.6f
-        };
+        var postMaterial = new ShaderMaterial { Shader = GD.Load<Shader>("res://assets/shader/service_bay.gdshader") };
+        postMaterial.SetShaderParameter("half_length", DrivewayLength * 0.5f);
         var accentMaterial = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.0f, 0.92f, 1.0f),
@@ -197,7 +191,7 @@ public partial class RepairShop : Area3D
         _progressBarFill = new MeshInstance3D
         {
             Name = "ProgressBarFill",
-            Mesh = new BoxMesh { Size = new Vector3(barWidth * 0.98f, 0.14f, 0.14f) },
+            Mesh = new BoxMesh { Size = new Vector3(barWidth, 0.14f, 0.14f) },
             MaterialOverride = progressMaterial,
             Position = new Vector3(0.0f, ProgressBarHeight - 0.25f, 0.01f),
             Visible = false
@@ -248,10 +242,8 @@ public partial class RepairShop : Area3D
         }
 
         // Tick the active repair.
-        bool bayBusy = false;
         if (_currentRepair.HasValue)
         {
-            bayBusy = true;
             ActiveRepair r = _currentRepair.Value;
             r.Elapsed += dt;
             _currentRepair = r;
@@ -262,7 +254,7 @@ public partial class RepairShop : Area3D
             }
         }
 
-        UpdateVisual(bayBusy);
+        UpdateVisual(_currentRepair.HasValue);
     }
 
     /// <summary>True if this shop currently has an active repair for the given peer.</summary>
@@ -351,10 +343,7 @@ public partial class RepairShop : Area3D
 
         float fullWidth = _progressBarBacking.Mesh is BoxMesh backingBox ? backingBox.Size.X : 4.0f;
         float currentWidth = Mathf.Max(0.001f, fullWidth * t);
-        _progressBarFill.Mesh = new BoxMesh
-        {
-            Size = new Vector3(currentWidth, 0.14f, 0.14f)
-        };
+        _progressBarFill.Scale = new Vector3(currentWidth / fullWidth, 1f, 1f);
         float offset = -(fullWidth - currentWidth) * 0.5f;
         _progressBarFill.Position = new Vector3(offset, _progressBarBacking.Position.Y, _progressBarBacking.Position.Z + 0.01f);
 

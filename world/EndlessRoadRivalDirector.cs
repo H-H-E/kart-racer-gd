@@ -14,9 +14,15 @@ public partial class EndlessRoadRivalDirector : Node
     public static EndlessRoadRivalDirector Instance { get; private set; }
 
     private readonly List<EndlessRoadRival> _rivals = new();
+    public int RivalCount => _rivals.Count;
+    internal IReadOnlyList<EndlessRoadRival> Rivals => _rivals;
     private Kart _kart;
     private float _nextSpawnCheck;
     private bool _hasSpawned;
+    private readonly PhysicsShapeQueryParameters3D _rejoinSpace = new()
+    {
+        Shape = new BoxShape3D { Size = new Vector3(2.4f, 1.5f, 7.5f) }
+    };
 
     public override void _Ready()
     {
@@ -67,7 +73,35 @@ public partial class EndlessRoadRivalDirector : Node
 
         float skill = Mathf.Lerp(mode.Settings.RivalSkillStart, mode.Settings.RivalSkillMax, diff);
         for (int index = 0; index < _rivals.Count; index++)
-            _rivals[index].SetDifficulty(skill);
+        {
+            var rival = _rivals[index];
+            rival.SetDifficulty(skill);
+            // A blocked pursuer used to fall forever once its road was retired.
+            // Recycle only distant stragglers, with a full second of margin
+            // before the two trailing chunks can scroll out from under them.
+            var p = rival.GlobalPosition;
+            var settings = mode.Settings;
+            float trailing = settings.ChunkLength * settings.ActiveChunksBehind;
+            if (p.Y < -2f || _kart.GlobalPosition.Z - p.Z > Mathf.Max(65f, trailing - settings.MaxSpeed))
+                TryRejoin(rival, index, settings);
+        }
+    }
+
+    private void TryRejoin(EndlessRoadRival rival, int slot, EndlessRoadSettings settings)
+    {
+        var space = _kart.GetWorld3D().DirectSpaceState;
+        for (int row = 0; row < 3; row++)
+        for (int i = 0; i < settings.LaneCount; i++)
+        {
+            int lane = (slot + i) % settings.LaneCount;
+            var position = new Vector3((lane - (settings.LaneCount - 1) * 0.5f) * settings.LaneWidth,
+                1.0f, _kart.GlobalPosition.Z - 42f - 10f * row);
+            if (EndlessRoadStreamer.Instance?.GetChunkForZ(position.Z) == null) continue;
+            _rejoinSpace.Transform = new Transform3D(Basis.Identity, position);
+            if (space.IntersectShape(_rejoinSpace, 1).Count != 0) continue;
+            rival.Rejoin(position - Vector3.Up * 0.5f);
+            return;
+        }
     }
 
     private void PruneRivals()
@@ -82,6 +116,7 @@ public partial class EndlessRoadRivalDirector : Node
 
     private void SpawnRival(EndlessRoadMode mode)
     {
+        using var perf = PerfProbe.Measure(PerfHotspot.EndlessRivalSpawn);
         int slot = _rivals.Count;
         var rival = new EndlessRoadRival();
         rival.SetTarget(_kart);
@@ -95,8 +130,11 @@ public partial class EndlessRoadRivalDirector : Node
         float half = mode.Settings.LaneCount * mode.Settings.LaneWidth * 0.5f;
         spawnPos.X = Mathf.Clamp(spawnPos.X, -half + 1.2f, half - 1.2f);
 
-        GetTree().CurrentScene.AddChild(rival);
+        // SceneTree harnesses can run a loaded game without a CurrentScene.
+        // Keep the new body owned in that case as well.
+        (GetTree().CurrentScene ?? this).AddChild(rival);
         rival.GlobalPosition = spawnPos;
+        rival.ResetPhysicsInterpolation();
         _rivals.Add(rival);
         GD.Print($"EndlessRoad: rival {slot + 1} spawned at {spawnPos} (dist {mode.DistanceMeters:F0}m)");
     }

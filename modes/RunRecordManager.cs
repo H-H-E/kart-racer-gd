@@ -67,7 +67,7 @@ public static class RunRecordManager
     public static int RecordEndlessRun(int seed, int distanceMeters)
     {
         RunRecordData current = Load();
-        string key = seed.ToString(CultureInfo.InvariantCulture);
+        string key = RoadKey(seed);
 
         current.BestEndlessDistanceBySeed.TryGetValue(key, out int previousBest);
         if (distanceMeters > previousBest)
@@ -80,10 +80,14 @@ public static class RunRecordManager
         return previousBest;
     }
 
+    // Plain numeric keys were estimated from a timer. Preserve them and all garage
+    // unlocks, but compare new runs only against measured progress on the same road.
+    private static string RoadKey(int seed) => "z:" + seed.ToString(CultureInfo.InvariantCulture);
+
     public static int GetEndlessBest(int seed)
     {
         RunRecordData current = Load();
-        string key = seed.ToString(CultureInfo.InvariantCulture);
+        string key = RoadKey(seed);
         return current.BestEndlessDistanceBySeed.TryGetValue(key, out int best) ? best : 0;
     }
 

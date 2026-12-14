@@ -54,6 +54,16 @@ public partial class EndlessRoadRival : RigidBody3D
 
     public void SetTarget(Kart kart) => _target = kart;
 
+    internal void Rejoin(Vector3 position)
+    {
+        GlobalTransform = new Transform3D(Basis.Identity, position);
+        AngularVelocity = Vector3.Zero;
+        LinearVelocity = Vector3.Back * BaseSpeed;
+        Sleeping = false;
+        Transition(RivalState.Approach, 0f);
+        ResetPhysicsInterpolation();
+    }
+
     public void SetDifficulty(float t)
     {
         t = Mathf.Clamp(t, 0.0f, 1.0f);
@@ -65,8 +75,9 @@ public partial class EndlessRoadRival : RigidBody3D
     {
         _visual = new Node3D { Name = "RivalVisual" };
         AddChild(_visual);
-        var body = new MeshInstance3D { Name = "RivalBody", Mesh = new BoxMesh { Size = new Vector3(1.55f, 0.95f, 2.9f) } };
-        body.MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.12f, 0.12f), Roughness = 0.65f, Metallic = 0.15f };
+        var body = new MeshInstance3D { Name = "RivalBody", Scale = new Vector3(.9f, .91f, .9f),
+            Position = Vector3.Up * .285f };
+        EndlessRoadChunk.Fleet.Equip(body, Colors.Red, rival: true);
         _visual.AddChild(body);
         AddChild(new CollisionShape3D { Name = "RivalCol", Shape = new BoxShape3D { Size = new Vector3(1.55f, 0.95f, 2.9f) }, Position = new Vector3(0, 0.35f, 0) });
         _telegraphMesh = new MeshInstance3D { Name = "Telegraph", Mesh = new BoxMesh { Size = new Vector3(1.8f, 0.12f, 0.4f) }, Position = new Vector3(0, 1.35f, 0.9f), Visible = false };

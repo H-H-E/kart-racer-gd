@@ -81,11 +81,16 @@ public partial class AudioManager : Node
     // Follow the actual playing file, including the automatic handoff after Flagfall.
     internal bool PlayingRushHour => _currentMusicPath == RushHourPath;
     private const string RushHourPath = "res://assets/audio/music/game/PTX_04_RushHourRiot_B.ogg";
+    private bool _loadingRushHour;
+    private AudioStream _rushHour;
     private float _hoverCooldown;
 
     private bool _hasObservedMatchPhase;
     private TaxiMode.MatchPhase _lastMatchPhase;
     private int _lastCountdownSecond = -1;
+    private bool _hasObservedEndlessPhase;
+    private EndlessRoadMode.RunState _lastEndlessState = EndlessRoadMode.RunState.Idle;
+    private int _lastEndlessCountdownSecond = -1;
 
     public override void _Ready()
     {
@@ -108,6 +113,10 @@ public partial class AudioManager : Node
 
     public override void _ExitTree()
     {
+        if (_loadingRushHour)
+            ResourceLoader.LoadThreadedGet(RushHourPath);
+        _loadingRushHour = false;
+        _rushHour = null;
         if (Instance == this)
             Instance = null;
 
@@ -194,6 +203,10 @@ public partial class AudioManager : Node
                 PlayMusic("res://assets/audio/music/game/PTX_02_DispatchAfterDark_A.ogg", true);
                 break;
             case MusicContext.Gameplay:
+                // Flagfall finishes during active play. Start reading its 3.8 MB
+                // follow-up now instead of opening it in the Finished callback.
+                if (_rushHour == null && !_loadingRushHour)
+                    _loadingRushHour = ResourceLoader.LoadThreadedRequest(RushHourPath, "AudioStream") == Error.Ok;
                 PlayMusic(
                     "res://assets/audio/music/game/PTX_03_FlagfallFever_B.ogg",
                     false,
@@ -206,8 +219,7 @@ public partial class AudioManager : Node
                 PlayMusic("res://assets/audio/music/game/PTX_RADIO_16_DontCloseYet_A.ogg", true);
                 break;
             case MusicContext.Results:
-                // Victory bed; the defeat path re-selects RadioDontCloseYet after
-                // the Results select in ShowScreen.
+                // Victory music for a cleared shift.
                 PlayMusic("res://assets/audio/music/game/PTX_11_PaidInFull_A.ogg", true);
                 break;
             case MusicContext.Menu:
@@ -405,10 +417,16 @@ public partial class AudioManager : Node
 
     private void PlayMusic(string path, bool loop, string nextPath = "", float crossfadeSeconds = 1.2f)
     {
+        using var perf = PerfProbe.Measure(PerfHotspot.MusicChange);
         if (_activeMusic != null && _currentMusicPath == path && _activeMusic.Playing)
             return;
 
-        AudioStream stream = GD.Load<AudioStream>(path);
+        if (path == RushHourPath && _loadingRushHour)
+        {
+            _rushHour = ResourceLoader.LoadThreadedGet(path) as AudioStream;
+            _loadingRushHour = false;
+        }
+        AudioStream stream = path == RushHourPath && _rushHour != null ? _rushHour : GD.Load<AudioStream>(path);
         if (stream == null)
         {
             GD.PushWarning($"AudioManager could not load music track: {path}");
@@ -500,6 +518,56 @@ public partial class AudioManager : Node
 
     private void UpdateMatchCues()
     {
+        EndlessRoadMode endless = EndlessRoadMode.Instance;
+        if (endless != null && endless.State != EndlessRoadMode.RunState.Idle)
+        {
+            _hasObservedMatchPhase = false;
+            _lastCountdownSecond = -1;
+
+            EndlessRoadMode.RunState endlessState = endless.State;
+            if (!_hasObservedEndlessPhase)
+            {
+                _hasObservedEndlessPhase = true;
+                _lastEndlessState = endlessState;
+            }
+
+            if (endlessState == EndlessRoadMode.RunState.Countdown)
+            {
+                int second = Mathf.Max(1, Mathf.CeilToInt(endless.CountdownRemaining));
+                if (second != _lastEndlessCountdownSecond)
+                {
+                    _lastEndlessCountdownSecond = second;
+                    float pitch = 1.0f + Mathf.Max(0, 3 - second) * 0.08f;
+                    PlayLocal(Cue.CountdownTick, -1.5f, pitch);
+                }
+            }
+
+            if (endlessState != _lastEndlessState)
+            {
+                if (endlessState == EndlessRoadMode.RunState.Running && _lastEndlessState == EndlessRoadMode.RunState.Countdown)
+                {
+                    PlayLocal(Cue.CountdownGo, 0.0f, 1.0f);
+                    _lastEndlessCountdownSecond = -1;
+                }
+                else if (endlessState == EndlessRoadMode.RunState.GameOver)
+                {
+                    PlayLocal(Cue.MatchLose, -1.0f);
+                    _lastEndlessCountdownSecond = -1;
+                }
+                else if (endlessState == EndlessRoadMode.RunState.Idle)
+                {
+                    _lastEndlessCountdownSecond = -1;
+                }
+
+                _lastEndlessState = endlessState;
+            }
+            return;
+        }
+
+        _hasObservedEndlessPhase = false;
+        _lastEndlessState = EndlessRoadMode.RunState.Idle;
+        _lastEndlessCountdownSecond = -1;
+
         TaxiMode mode = TaxiMode.Instance;
         if (mode == null)
         {

@@ -129,8 +129,7 @@ func _cleanup() -> void:
 	if current_scene == scene_to_free:
 		current_scene = null
 	scene_to_free.queue_free()
-	for _index in 60:
-		await process_frame
+	await preload("res://tests/harness/audio_drain.gd").wait_for_release(self)
 	if probe != null:
 		probe.call("CollectManagedResources")
 		probe.free()

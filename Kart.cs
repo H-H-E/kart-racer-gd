@@ -127,6 +127,7 @@ public partial class Kart : RigidBody3D
     private CrownVictoriaVisual _crownVisual;
     private Vector3 _approachVelocity;
     private Vector3 _previousApproachVelocity;
+    private float _visualDriftYaw;
     private bool _applyingNetworkAppearance;
 
     // Expose speed to the UI (converting m/s to km/h)
@@ -296,16 +297,16 @@ public partial class Kart : RigidBody3D
 
     public override void _PhysicsProcess(double delta)
     {
-        // A connected client has a frozen local replica, but it must sample and
-        // submit input before the client-only physics early return.
-        if (ControlsEnabled && UseLocalInput && !IsAI)
+        // A client's frozen replica sends input. Only the authority applies forces.
+        if (!ShouldRunPhysics())
         {
-            CaptureLocalInput();
-            if (IsConnectedClient())
+            if (ControlsEnabled && UseLocalInput && !IsAI)
+            {
+                CaptureLocalInput();
                 RpcId(1, nameof(SendInputRpc), ++_nextInputSequence, _forwardInput, _steeringInput, _handbrakeInput);
+            }
+            return;
         }
-
-        if (ShouldRunPhysics() == false) return;
 
         // Jolt can report a swept collision one tick after stopping the car.
         if (_crownVisual != null)
@@ -397,6 +398,12 @@ public partial class Kart : RigidBody3D
             {
                 speedLimit *= AISpeedScale;
                 driveAcceleration *= AISpeedScale;
+            }
+
+            else if (_forwardInput > 0 && EndlessRoadMode.Instance is { IsBoosting: true } road)
+            {
+                speedLimit *= road.Settings.BoostSpeedFactor;
+                driveAcceleration *= road.Settings.BoostAccelerationFactor;
             }
 
             float speedInInputDirection = forwardSpeed * Mathf.Sign(_forwardInput);
@@ -629,15 +636,16 @@ public partial class Kart : RigidBody3D
             Mesh = new TorusMesh { InnerRadius = 0.72f, OuterRadius = 1.14f, Rings = 8, RingSegments = 24 },
             MaterialOverride = glowMaterial
         });
-        glowRoot.AddChild(new OmniLight3D
-        {
-            Name = "GlowLight",
-            LightColor = color,
-            LightEnergy = 0.5f,
-            OmniRange = 4.8f,
-            ShadowEnabled = false,
-            Position = Vector3.Up * 0.28f
-        });
+        if (!IsAI)
+            glowRoot.AddChild(new OmniLight3D
+            {
+                Name = "GlowLight",
+                LightColor = color,
+                LightEnergy = 0.5f,
+                OmniRange = 4.8f,
+                ShadowEnabled = false,
+                Position = Vector3.Up * 0.28f
+            });
         AddChild(glowRoot);
     }
 
@@ -645,9 +653,13 @@ public partial class Kart : RigidBody3D
     {
         RestoreCrown();
         _previousApproachVelocity = _approachVelocity = Vector3.Zero;
+        _visualDriftYaw = 0.0f;
         _collisionCooldowns.Clear();
         _brakeHeld = BrakeInputActive = false;
         GlobalTransform = spawnTransform;
+        if (_visualContainer != null)
+            _visualContainer.GlobalTransform = spawnTransform;
+        ResetPhysicsInterpolation();
         LinearVelocity = Vector3.Zero;
         AngularVelocity = Vector3.Zero;
         Sleeping = false;
@@ -665,19 +677,23 @@ public partial class Kart : RigidBody3D
         _lastPanicWarningMs = 0;
     }
 
+    private static readonly StringName MoveLeft = "move_left", MoveRight = "move_right";
+    private static readonly StringName MoveForward = "move_forward", MoveBackward = "move_backward";
+    private static readonly StringName DriftAction = "drift", BoostAction = "boost";
+
     private void CaptureLocalInput()
     {
         // Endless Road: always drive forward; steering/drift/boost stay live.
         if (EndlessRoadMode.Instance != null && EndlessRoadMode.Instance.State == EndlessRoadMode.RunState.Running)
         {
-            float steeringAxis = Input.GetAxis("move_left", "move_right");
+            float steeringAxis = Input.GetAxis(MoveLeft, MoveRight);
             _forwardInput = 1.0f;
             _steeringInput = Mathf.Abs(steeringAxis) > InputDeadzone ? steeringAxis : (_steeringTapTimer > 0.0f ? _steeringTapInput : 0.0f);
-            _handbrakeInput = Input.IsActionPressed("drift");
-            if (Input.IsActionJustPressed("boost") || Input.IsActionPressed("boost"))
+            _handbrakeInput = Input.IsActionPressed(DriftAction);
+            if (Input.IsActionJustPressed(BoostAction) || Input.IsActionPressed(BoostAction))
                 EndlessRoadMode.Instance?.ActivateBoost();
             // Allow light braking to scrub speed without reversing the endless run.
-            _brakeHeld = Input.IsActionPressed("move_backward");
+            _brakeHeld = Input.IsActionPressed(MoveBackward);
             if (_brakeHeld)
                 _forwardInput = Mathf.Clamp(_forwardInput - 0.55f, 0.35f, 1.0f);
             _forwardInput = Mathf.Clamp(_forwardInput, -1.0f, 1.0f);
@@ -685,18 +701,16 @@ public partial class Kart : RigidBody3D
             return;
         }
 
-        float forwardAxis = Input.GetAxis("move_backward", "move_forward");
-        float steeringAxis2 = Input.GetAxis("move_left", "move_right");
+        float forwardAxis = Input.GetAxis(MoveBackward, MoveForward);
+        float steeringAxis2 = Input.GetAxis(MoveLeft, MoveRight);
 
         _forwardInput = Mathf.Abs(forwardAxis) > InputDeadzone ? forwardAxis : (_forwardTapTimer > 0.0f ? _forwardTapInput : 0.0f);
         _steeringInput = Mathf.Abs(steeringAxis2) > InputDeadzone ? steeringAxis2 : (_steeringTapTimer > 0.0f ? _steeringTapInput : 0.0f);
 
-        _handbrakeInput = Input.IsActionPressed("drift");
-        if (Input.IsActionJustPressed("boost") || Input.IsActionPressed("boost"))
+        _handbrakeInput = Input.IsActionPressed(DriftAction);
+        if (Input.IsActionJustPressed(BoostAction) || Input.IsActionPressed(BoostAction))
         {
-            if (EndlessRoadMode.Instance != null && EndlessRoadMode.Instance.State == EndlessRoadMode.RunState.Running)
-                EndlessRoadMode.Instance.ActivateBoost();
-            else if (GameManager.Instance != null && GameManager.Instance.TryUseNitrousCharge(OwnerPeerId))
+            if (EndlessRoadMode.Instance?.State == EndlessRoadMode.RunState.Idle && GameManager.Instance != null && GameManager.Instance.TryUseNitrousCharge(OwnerPeerId))
             {
                 ApplyCentralImpulse(GetForwardDirection(_groundNormal) * (34.0f * Mass));
                 NitrousFired?.Invoke();
@@ -739,7 +753,7 @@ public partial class Kart : RigidBody3D
 
     private bool IsConnectedClient()
     {
-        return IsOffline() == false && Multiplayer.IsServer() == false;
+        return !ShouldRunPhysics();
     }
 
     private bool IsOffline()
@@ -762,7 +776,18 @@ public partial class Kart : RigidBody3D
             // Lateral body lean
             float lean = Mathf.DegToRad(-_steeringInput * VisualSteerLeanDegrees * speedRatio * Mathf.Lerp(0.45f, 1.0f, DriftAmount));
             if (_crownVisual == null)
+            {
+                // Subtle drift slip yaw so the cab nose tucks into the slide while keeping headlights and VFX aligned.
+                float targetDriftYaw = Mathf.DegToRad(-_steeringInput * 8.5f * DriftAmount * speedRatio);
+                _visualDriftYaw = Mathf.Lerp(_visualDriftYaw, targetDriftYaw, 1.0f - Mathf.Exp(-10.0f * delta));
+                if (Mathf.Abs(_visualDriftYaw) > 0.0001f)
+                    targetBasis = targetBasis.Rotated(groundNormal, _visualDriftYaw).Orthonormalized();
                 targetBasis = targetBasis.Rotated(targetBasis.Z.Normalized(), lean).Orthonormalized();
+            }
+            else
+            {
+                _visualDriftYaw = 0.0f;
+            }
 
             // Dynamic suspension pitch: squat on acceleration, dive on braking
             float pitchAngle = 0.0f;
@@ -1064,7 +1089,7 @@ public partial class Kart : RigidBody3D
         CreateCabinPassenger(data);
         if (Multiplayer.IsServer())
         {
-            Rpc(nameof(SyncPassengerStateRpc), true, (int)data.Distance, (int)data.Wealth, data.MaxAcceptableDamage, data.GroupSize, data.LoadTime, 0.0f);
+            Rpc(nameof(SyncPassengerStateRpc), true, (int)data.Distance, (int)data.Wealth, (int)data.Archetype, data.MaxAcceptableDamage, data.GroupSize, data.LoadTime, 0.0f);
         }
     }
 
@@ -1180,6 +1205,8 @@ public partial class Kart : RigidBody3D
 
         if (_vehicleOptionVisual != null && GodotObject.IsInstanceValid(_vehicleOptionVisual))
         {
+            // Release the sibling name before adding its replacement this frame.
+            _visualContainer.RemoveChild(_vehicleOptionVisual);
             _vehicleOptionVisual.QueueFree();
             _vehicleOptionVisual = null;
             _crownVisual = null;
@@ -1234,7 +1261,7 @@ public partial class Kart : RigidBody3D
             ReleaseCabinPassenger();
         if (Multiplayer.IsServer())
         {
-            Rpc(nameof(SyncPassengerStateRpc), false, 0, 0, 0, 0, 0.0f, 0.0f);
+            Rpc(nameof(SyncPassengerStateRpc), false, 0, 0, 0, 0, 0, 0.0f, 0.0f);
         }
     }
 
@@ -1296,7 +1323,7 @@ public partial class Kart : RigidBody3D
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void SyncPassengerStateRpc(bool hasPassenger, int distance, int wealth, int maxDmg, int groupSize, float loadTime, float panic)
+    private void SyncPassengerStateRpc(bool hasPassenger, int distance, int wealth, int archetype, int maxDmg, int groupSize, float loadTime, float panic)
     {
         if (hasPassenger)
         {
@@ -1304,6 +1331,7 @@ public partial class Kart : RigidBody3D
             {
                 Distance = (GameManager.CustomerDistance)distance,
                 Wealth = (GameManager.CustomerWealth)wealth,
+                Archetype = (GameManager.CustomerArchetype)archetype,
                 MaxAcceptableDamage = maxDmg,
                 GroupSize = groupSize,
                 LoadTime = loadTime

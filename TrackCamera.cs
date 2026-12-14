@@ -37,17 +37,17 @@ public partial class TrackCamera : Camera3D
     private Node3D _visualContainer;
     private RigidBody3D _targetBody;
     private bool _hasSnapped;
+    private Vector3 _lastVehiclePosition;
     private float _trauma;
     private float _shakeTime;
-    // Reused across frames so the single obstruction ray does not allocate
-    // a query object or an RID exclusion array per frame.
-    private PhysicsRayQueryParameters3D _obstructionQuery;
-    private readonly Godot.Collections.Array<Rid> _obstructionExclude = new();
+    private RayCast3D _obstruction;
 
     public Node3D TargetVehicle => _targetVehicle;
 
     public override void _Ready()
     {
+        // Chase smoothing runs at render rate, independently of the 60 Hz physics tick.
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         if (TargetVehiclePath == null || string.IsNullOrWhiteSpace(TargetVehiclePath.ToString()))
             return;
 
@@ -67,16 +67,15 @@ public partial class TrackCamera : Camera3D
         _visualContainer = _targetVehicle.GetNodeOrNull<Node3D>("VisualContainer");
         _targetBody = _targetVehicle as RigidBody3D;
         _hasSnapped = false;
-        if (_obstructionQuery == null)
+        if (_obstruction == null)
         {
-            _obstructionQuery = PhysicsRayQueryParameters3D.Create(Vector3.Zero, Vector3.Zero);
-            _obstructionQuery.CollideWithAreas = false;
-            _obstructionQuery.CollideWithBodies = true;
-            _obstructionQuery.Exclude = _obstructionExclude;
+            // Read the result in place instead of allocating a Dictionary every frame.
+            _obstruction = new RayCast3D { TopLevel = true, Enabled = false, CollisionMask = uint.MaxValue };
+            AddChild(_obstruction);
         }
-        _obstructionExclude.Clear();
+        _obstruction.ClearExceptions();
         if (_targetBody != null)
-            _obstructionExclude.Add(_targetBody.GetRid());
+            _obstruction.AddException(_targetBody);
 
         if (_visualContainer == null)
             GD.PushWarning("TrackCamera expects the target vehicle to contain a VisualContainer child.");
@@ -95,7 +94,15 @@ public partial class TrackCamera : Camera3D
         float speed = planarVelocity.Length();
         float speedT = Mathf.Clamp(speed / Mathf.Max(1.0f, MaxReferenceSpeed), 0.0f, 1.0f);
 
-        Vector3 bodyForward = _visualContainer.GlobalTransform.Basis.Z;
+        Transform3D vehiclePose = _visualContainer.GetGlobalTransformInterpolated();
+        // A teleport is a cut. Chasing across the gap can expose the backs of buildings.
+        if (_hasSnapped && _lastVehiclePosition.DistanceSquaredTo(vehiclePose.Origin) > 12f * 12f)
+        {
+            _hasSnapped = false;
+            _trauma = 0f;
+        }
+        _lastVehiclePosition = vehiclePose.Origin;
+        Vector3 bodyForward = vehiclePose.Basis.Z;
         bodyForward.Y = 0.0f;
         bodyForward = bodyForward.LengthSquared() > 0.0001f ? bodyForward.Normalized() : Vector3.Back;
 
@@ -115,33 +122,26 @@ public partial class TrackCamera : Camera3D
         float slipT = Mathf.Clamp(lateralSpeed / 15.0f, -1.0f, 1.0f);
         float distance = BaseDistance + SpeedPullback * speedT;
         float height = BaseHeight + SpeedLift * speedT;
-        Vector3 targetPosition = _visualContainer.GlobalPosition + Vector3.Up * height - chaseForward * distance - right * slipT * DriftCameraOffset;
-        Vector3 obstructionAnchor = _visualContainer.GlobalPosition + Vector3.Up * (height * 0.7f);
-        if (_obstructionQuery == null)
+        Vector3 targetPosition = vehiclePose.Origin + Vector3.Up * height - chaseForward * distance - right * slipT * DriftCameraOffset;
+        Vector3 obstructionAnchor = vehiclePose.Origin + Vector3.Up * (height * 0.7f);
+        _obstruction.GlobalTransform = new Transform3D(Basis.Identity, obstructionAnchor);
+        _obstruction.TargetPosition = targetPosition - obstructionAnchor;
+        _obstruction.ForceRaycastUpdate();
+        if (_obstruction.IsColliding())
         {
-            _obstructionQuery = PhysicsRayQueryParameters3D.Create(obstructionAnchor, targetPosition);
-            _obstructionQuery.CollideWithAreas = false;
-            _obstructionQuery.CollideWithBodies = true;
-            _obstructionQuery.Exclude = _obstructionExclude;
-            _obstructionExclude.Clear();
-            if (_targetBody != null)
-                _obstructionExclude.Add(_targetBody.GetRid());
-        }
-        else
-        {
-            _obstructionQuery.From = obstructionAnchor;
-            _obstructionQuery.To = targetPosition;
-        }
-        var obstruction = GetWorld3D().DirectSpaceState.IntersectRay(_obstructionQuery);
-        if (obstruction.Count > 0)
-        {
-            Vector3 point = obstruction["position"].AsVector3();
+            Vector3 point = _obstruction.GetCollisionPoint();
             Vector3 fromHit = (targetPosition - obstructionAnchor).Normalized();
             targetPosition = point - fromHit * ObstructionPadding;
         }
-        Vector3 smoothPosition = _hasSnapped ? GlobalPosition.Lerp(targetPosition, followBlend) : targetPosition;
+        Vector3 previous = GlobalPosition;
+        // On the straight expressway an exponential chase adds several metres
+        // of unintended pullback at speed. Carry some longitudinal motion
+        // forward while keeping lateral smoothing and the designed speed lift.
+        if (_hasSnapped && EndlessRoadStreamer.Instance != null && !_obstruction.IsColliding())
+            previous += chaseForward * (Mathf.Max(0, planarVelocity.Dot(chaseForward)) * Mathf.Min(dt, .04f) * .76f);
+        Vector3 smoothPosition = _hasSnapped ? previous.Lerp(targetPosition, followBlend) : targetPosition;
 
-        Vector3 lookTarget = _visualContainer.GlobalPosition + Vector3.Up * LookHeight + chaseForward * LookAheadDistance * Mathf.Lerp(0.35f, 1.0f, speedT);
+        Vector3 lookTarget = vehiclePose.Origin + Vector3.Up * LookHeight + chaseForward * LookAheadDistance * Mathf.Lerp(0.35f, 1.0f, speedT);
         Transform3D targetTransform = new Transform3D(Basis.Identity, smoothPosition).LookingAt(lookTarget, Vector3.Up);
         // Reduced motion keeps the horizon stable: drift lean is a comfort
         // risk even though it is not a trauma shake, so hold roll at zero.

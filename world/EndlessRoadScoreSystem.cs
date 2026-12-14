@@ -10,22 +10,27 @@ public partial class EndlessRoadScoreSystem : Node
 
     private float _nearMissCooldown;
     private float _draftTimer;
+    public bool IsDrafting => _draftTimer > 0.1f;
     private Kart _kart;
 
     private const float DriftAwardIntervalSeconds = 1.0f;
     private const int DriftPointsPerAward = 18;
 
-    // Reused across frames: these queries ran twice per frame with fresh allocations.
-    private readonly SphereShape3D _nearMissShape = new() { Radius = 1.35f };
-    private readonly PhysicsShapeQueryParameters3D _nearMissQuery = new();
-    private readonly PhysicsRayQueryParameters3D _draftQuery = new();
-    private Godot.Collections.Array<Rid> _kartExclude = new();
+    // Keep hit buffers native. These casts run manually, only while driving.
+    private readonly ShapeCast3D _nearMiss = new()
+    {
+        Enabled = false, CollisionMask = uint.MaxValue, MaxResults = 8,
+        Shape = new SphereShape3D { Radius = 1.35f }, TargetPosition = Vector3.Zero
+    };
+    private readonly RayCast3D _draft = new() { Enabled = false, CollisionMask = uint.MaxValue };
     private float _driftAwardTimer;
 
     public override void _Ready()
     {
         if (Instance != null && Instance != this) { QueueFree(); return; }
         Instance = this;
+        AddChild(_draft);
+        AddChild(_nearMiss);
     }
 
     public override void _ExitTree()
@@ -35,13 +40,17 @@ public partial class EndlessRoadScoreSystem : Node
 
     public void BindKart(Kart kart)
     {
+        _nearMissCooldown = _draftTimer = _driftAwardTimer = 0f;
         _kart = kart;
-        _kartExclude = kart != null
-            ? new Godot.Collections.Array<Rid> { kart.GetRid() }
-            : new Godot.Collections.Array<Rid>();
+        _draft.ClearExceptions();
+        _nearMiss.ClearExceptions();
+        if (kart == null) return;
+        _draft.AddException(kart);
+        _nearMiss.AddException(kart);
     }
 
-    public override void _Process(double delta)
+    // Query each simulated pose once, even on high refresh rate displays.
+    public override void _PhysicsProcess(double delta)
     {
         var mode = EndlessRoadMode.Instance;
         if (mode == null || mode.State != EndlessRoadMode.RunState.Running || _kart == null || !IsInstanceValid(_kart)) return;
@@ -83,20 +92,15 @@ public partial class EndlessRoadScoreSystem : Node
         if (_kart == null) return;
         // Drafting only counts when the body ahead is traffic or a rival. The road,
         // shoulders, and barriers are colliders too, so an unfiltered ray always hits.
-        var space = GetViewport()?.GetWorld3D()?.DirectSpaceState;
-        if (space == null) return;
         float speed = _kart.LinearVelocity.Length();
         if (speed < 14.0f) { _draftTimer = 0.0f; return; }
 
         Vector3 origin = _kart.GlobalPosition + _kart.GlobalTransform.Basis.Z * 1.2f;
         Vector3 ahead = origin + _kart.GlobalTransform.Basis.Z * 9.0f;
-        _draftQuery.From = origin;
-        _draftQuery.To = ahead;
-        _draftQuery.CollideWithAreas = false;
-        _draftQuery.CollideWithBodies = true;
-        _draftQuery.Exclude = _kartExclude;
-        var hit = space.IntersectRay(_draftQuery);
-        if (hit.Count > 0 && IsTrafficOrRival(hit["collider"].As<Node>()))
+        _draft.GlobalPosition = origin;
+        _draft.TargetPosition = ahead - origin;
+        _draft.ForceRaycastUpdate();
+        if (_draft.IsColliding() && IsTrafficOrRival(_draft.GetCollider() as Node))
         {
             _draftTimer += dt;
             if (_draftTimer > 0.9f)
@@ -126,24 +130,19 @@ public partial class EndlessRoadScoreSystem : Node
         if (mode == null) return;
 
         // Look sideways for a close lateral pass.
-        var space = GetViewport()?.GetWorld3D()?.DirectSpaceState;
-        if (space == null) return;
         Vector3 pos = _kart.GlobalPosition;
         Vector3 right = _kart.GlobalTransform.Basis.X;
         for (int side = -1; side <= 1; side += 2)
         {
             Vector3 to = pos + right * side * 2.2f;
-            _nearMissQuery.Shape = _nearMissShape;
-            _nearMissQuery.Transform = Transform3D.Identity.Translated(to);
-            _nearMissQuery.CollideWithAreas = false;
-            _nearMissQuery.CollideWithBodies = true;
-            _nearMissQuery.Exclude = _kartExclude;
+            _nearMiss.GlobalPosition = to;
+            _nearMiss.ForceShapecastUpdate();
             // The road, shoulders, and barriers are bodies inside the same sphere, and the
             // result order is not sorted, so scan every overlap. Checking only the first hit
             // meant a near miss usually resolved to the road surface and never scored.
-            foreach (var hit in space.IntersectShape(_nearMissQuery, 8))
+            for (int i = 0, count = _nearMiss.GetCollisionCount(); i < count; i++)
             {
-                Node collider = hit["collider"].As<Node>();
+                Node collider = _nearMiss.GetCollider(i) as Node;
                 if (!IsTrafficOrRival(collider))
                     continue;
 
