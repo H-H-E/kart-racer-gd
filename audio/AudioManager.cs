@@ -76,6 +76,11 @@ public partial class AudioManager : Node
     private string _currentMusicPath = string.Empty;
     private MusicContext _musicContext = MusicContext.Menu;
     private bool _gameplayMix;
+    internal bool GameplayMix => _gameplayMix;
+    internal event Action GameplayEnded;
+    // Follow the actual playing file, including the automatic handoff after Flagfall.
+    internal bool PlayingRushHour => _currentMusicPath == RushHourPath;
+    private const string RushHourPath = "res://assets/audio/music/game/PTX_04_RushHourRiot_B.ogg";
     private float _hoverCooldown;
 
     private bool _hasObservedMatchPhase;
@@ -172,7 +177,9 @@ public partial class AudioManager : Node
 
     public void SetGameplayMix(bool gameplay)
     {
+        if (_gameplayMix == gameplay) return;
         _gameplayMix = gameplay;
+        if (!gameplay) GameplayEnded?.Invoke();
     }
 
     public void SetMusicContext(MusicContext context)
@@ -190,7 +197,7 @@ public partial class AudioManager : Node
                 PlayMusic(
                     "res://assets/audio/music/game/PTX_03_FlagfallFever_B.ogg",
                     false,
-                    "res://assets/audio/music/game/PTX_04_RushHourRiot_B.ogg");
+                    RushHourPath);
                 break;
             case MusicContext.RadioExactChange:
                 PlayMusic("res://assets/audio/music/game/PTX_RADIO_15_ExactChange_A.ogg", true);

@@ -64,6 +64,9 @@ public partial class Kart : RigidBody3D
     /// their lamps and skid audio from this instead of the local player's keyboard.
     /// </summary>
     public bool BrakeInputActive { get; private set; }
+    internal float Throttle => ControlsEnabled ? Mathf.Max(0.0f, _forwardInput) : 0.0f;
+    internal event Action DriftReleased;
+    internal event Action NitrousFired;
     public float VisualSteeringInput => !UseLocalInput && IsConnectedClient() ? float.NaN : _steeringInput;
 
     [ExportGroup("Driving")]
@@ -549,7 +552,6 @@ public partial class Kart : RigidBody3D
             {
                 CurrentDriftPhase = DriftPhase.Initiate;
                 DriftCharge = 0.0f;
-                BroadcastAudioCue(AudioManager.Cue.CollisionLight, -14.0f, 1.35f);
             }
 
             float chargeRate = GetCurrentArchetype().DriftChargeMultiplier;
@@ -565,6 +567,7 @@ public partial class Kart : RigidBody3D
                 int earnedTip = Mathf.RoundToInt(Mathf.Clamp((DriftCharge - 0.4f) / (DriftMaxChargeTime - 0.4f), 0.0f, 1.0f) * 45.0f);
                 PendingStyleTip += earnedTip;
                 ApplyCentralImpulse(forwardDirection * (DriftExitAcceleration * Mass));
+                DriftReleased?.Invoke();
                 TriggerSpeechBubble(earnedTip > 0 ? $"SMOOTH! +${earnedTip}" : "NICE TURN!");
             }
             CurrentDriftPhase = DriftPhase.None;
@@ -696,7 +699,7 @@ public partial class Kart : RigidBody3D
             else if (GameManager.Instance != null && GameManager.Instance.TryUseNitrousCharge(OwnerPeerId))
             {
                 ApplyCentralImpulse(GetForwardDirection(_groundNormal) * (34.0f * Mass));
-                AudioManager.Instance?.PlayLocal(AudioManager.Cue.CountdownGo, 1.5f, 1.4f);
+                NitrousFired?.Invoke();
                 TriggerSpeechBubble(">> NITROUS BOOST <<");
                 if (GetViewport()?.GetCamera3D() is TrackCamera cam)
                     cam.AddTrauma(0.42f);
