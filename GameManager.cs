@@ -626,25 +626,9 @@ public partial class GameManager : Node
 
         var passenger = kart.ActivePassenger.Value;
 
-        int basePayout = 50;
-        if (passenger.Distance == CustomerDistance.Moderate)
-            basePayout = 150;
-        else if (passenger.Distance == CustomerDistance.Far)
-            basePayout = 300;
-
-        int groupSize = passenger.GroupSize;
-        int scoreYield = basePayout * groupSize;
-        int styleTip = kart.ConsumeStyleTip();
-        int cleanDrivingBonus = kart.PanicMeter < 25.0f ? Mathf.RoundToInt(scoreYield * 0.1f) : 0;
-
-        float panicFactor = kart.PanicMeter / 100.0f;
-        int damagePenalty = Mathf.RoundToInt(scoreYield * 0.4f * panicFactor);
-        if (passenger.Archetype == CustomerArchetype.VIP)
-            scoreYield = Mathf.RoundToInt(scoreYield * 1.5f);
-        else if (passenger.Archetype == CustomerArchetype.ThrillSeeker)
-            styleTip *= 2;
-
-        int finalPayout = Mathf.Max(10, scoreYield + cleanDrivingBonus + styleTip - damagePenalty);
+        var (scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout) = FareRules.Calculate(
+            (int)passenger.Distance, passenger.GroupSize, kart.ConsumeStyleTip(), kart.PanicMeter,
+            passenger.Archetype == CustomerArchetype.VIP, passenger.Archetype == CustomerArchetype.ThrillSeeker);
         FarePayoutBreakdown breakdown = new(scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout);
 
         if (_playerStates.TryGetValue(id, out var state))

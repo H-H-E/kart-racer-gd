@@ -202,16 +202,9 @@ function makeCustomer(g, pos) {
 }
 
 function computePayout(g, fare, panic, styleTip) {
-  const c = cfg(g);
-  let scoreYield = fare.baseFare * fare.groupSize;
-  const cleanDrivingBonus = panic < c.CleanPanicThreshold ? Math.round(scoreYield * c.CleanBonusRate) : 0;
-  let tip = styleTip || 0;
-  const panicFactor = clamp(panic, 0, 100) / 100;
-  const damagePenalty = Math.round(scoreYield * c.PanicPenaltyRate * panicFactor);
-  if (fare.archetype === 'vip') scoreYield = Math.round(scoreYield * c.VipMultiplier);
-  else if (fare.archetype === 'thrill') tip *= 2;
-  const finalPayout = Math.max(10, Math.round(scoreYield + cleanDrivingBonus + tip - damagePenalty));
-  return { baseFare: scoreYield, cleanDrivingBonus, styleTip: tip, panicDeduction: damagePenalty, finalPayout };
+  const distance = fare.distance === 'far' ? 2 : fare.distance === 'moderate' ? 1 : 0
+  return {finalPayout:g.config.fare(distance,fare.groupSize,Math.floor(styleTip||0),panic,
+    fare.archetype==='vip',fare.archetype==='thrill')}
 }
 
 function ensurePlayerCar(g) {
@@ -255,7 +248,8 @@ function pickSpawnIntersection(g, slot) {
   const pts = intersections(g);
   if (!pts.length) return { x: (slot - 1) * 3.4, z: -12 };
   pts.sort((a, b) => (a.x * a.x + a.z * a.z) - (b.x * b.x + b.z * b.z));
-  return pts[Math.min(slot, pts.length - 1)];
+  const available = pts.filter(pos=>dist2(pos.x,pos.z,g.player.x,g.player.z)>6);
+  return available[slot % available.length] ?? pts[0];
 }
 
 function clearRivals(g) {
@@ -325,6 +319,7 @@ function spawnPickupZones(g) {
   const s = g._city;
   while (s.pickups.length < c.MaxActiveCustomers) {
     const exclude = [
+      g.player,
       ...s.pickups.map(p => p.pos),
       ...Object.values(s.dropoffs).map(d => d && d.pos),
       ...s.rivals().map(r => r.ai && r.ai.target),
@@ -348,7 +343,7 @@ function spawnRepairShop(g) {
   const pts = intersections(g).slice().sort((a, b) => dist2(a.x, a.z, 0, 0) - dist2(b.x, b.z, 0, 0));
   const pos = g.config.shops[0] ?? pts[0];
   s.repairShop = { x: pos.x, z: pos.z, radius: cfg(g).RepairRadius, active: true, busy: false, progress: 0, cost: 0, label: 'PIT STOP' };
-  upsertItem(g, { x: pos.x, z: pos.z, kind: 'repair_shop', active: true, radius: s.repairShop.radius, label: 'REPAIR' });
+  for (const site of g.config.shops) upsertItem(g, { ...site, kind: 'repair_shop', active: true, radius: s.repairShop.radius, label: 'REPAIR' });
 }
 
 function spawnCratesAndArcade(g) {
@@ -755,6 +750,10 @@ function updateRepairShop(g, dt) {
   const shop = s.repairShop;
   const p = ensurePlayerCar(g);
   if (!shop) return;
+  if (!s.repair.active) {
+    const nearest = g.config.shops.reduce((a,b)=>dist2(p.x,p.z,a.x,a.z)<dist2(p.x,p.z,b.x,b.z)?a:b,shop);
+    shop.x=nearest.x;shop.z=nearest.z;
+  }
   const near = dist2(p.x, p.z, shop.x, shop.z) <= shop.radius;
   const speed = currentPlayerSpeed(g);
   const hp = Number.isFinite(p.hp) ? p.hp : 100;
@@ -997,10 +996,9 @@ function updateRivals(g, dt) {
       r.x -= nx * push; r.z -= nz * push;
       const rel = Math.abs((p.speed || 0) - (r.speed || 0));
       if (rel > 4) {
-        const prevHp = Number.isFinite(p.hp) ? p.hp : 100;
+        if (p.cooldown>0) continue;
+        p.cooldown=.75;
         applyCrash(g, clamp(rel / 10, 0.3, 1.5));
-        // applyCrash may tow on lethal; don't double-apply beyond intended.
-        if (p.hp > prevHp) p.hp = prevHp;
         g.notice('Rival hit!', 'crash');
       }
     }

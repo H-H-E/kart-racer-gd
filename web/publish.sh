@@ -26,3 +26,15 @@ fi
 git add -f --all .
 git -c user.name=H-H-E -c user.email=59151492+H-H-E@users.noreply.github.com commit -qm "PAIN TAXI $GITHUB_SHA"
 git push publish "HEAD:refs/heads/$target"
+
+if [[ "$target" == main ]]; then
+  for retry in {1..48}; do
+    if curl -fsSL "https://pain-taxi.vercel.app/release.json?build=$GITHUB_SHA" | jq -e --arg sha "$GITHUB_SHA" '.commit==$sha' >/dev/null; then
+      echo "Verified https://pain-taxi.vercel.app at $GITHUB_SHA"
+      exit 0
+    fi
+    sleep 5
+  done
+  echo "::error::Vercel did not serve the expected revision"
+  exit 1
+fi

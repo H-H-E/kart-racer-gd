@@ -6,7 +6,6 @@ import {scenery} from './scenery.js'
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
 const light = (color) => new T.MeshBasicMaterial({color})
 const cube = new T.BoxGeometry()
-const up = new T.Vector3(0,1,0)
 const shadow = new T.Mesh(new T.CircleGeometry(1,18),new T.MeshBasicMaterial({color:0x211633,transparent:true,opacity:.56,depthWrite:false}))
 shadow.rotation.x=-Math.PI/2
 shadow.scale.set(.96,1.64,1)
@@ -66,7 +65,7 @@ export async function makeView(canvas,config,initialCar){
     if(!models.has(i))models.set(i,loader.loadAsync('/game/'+i+'.glb').then(({scene:model})=>{
       const root=new T.Group()
       model.rotation.y=i===0?-Math.PI/2:i===5?Math.PI:0
-      const box=new T.Box3().setFromObject(model)
+      const box=new T.Box3().setFromObject(model,true)
       const scale=2.94/(box.max.z-box.min.z)
       model.scale.multiplyScalar(scale)
       model.position.set(-(box.min.x+box.max.x)*scale/2,-box.min.y*scale,-(box.min.z+box.max.z)*scale/2)
@@ -204,7 +203,7 @@ export async function makeView(canvas,config,initialCar){
       const dist=camera.aspect<1?Math.max(6.5,4.4/camera.aspect):5.45
       const center=p.x-(camera.aspect<1?0:1.72)
       camera.position.set(center+Math.sin(a)*dist,1.85,p.z+Math.cos(a)*dist)
-      look.set(center,camera.aspect<1?-.6:1.0,p.z)
+      look.set(center,camera.aspect<1?-.6:.61,p.z)
       camera.fov=39
       heading=p.yaw
     }else{

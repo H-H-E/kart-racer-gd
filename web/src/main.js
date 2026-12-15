@@ -13,9 +13,10 @@ const settings={vehicle:0,paint:'',sign:true,rivals:2,pixel:innerWidth>1200?2:1,
 const records=settings.records
 function save(){
   localStorage.setItem(store,JSON.stringify(settings))
+  audio.station=settings.station
   audio.volume(settings.muted?0:settings.volume,settings.music,settings.effects)
 }
-let g,screen='loading',config,view,forces,room,flash='',until=0,selected=0,balance=0
+let g,screen='loading',config,view,forces,room,flash='',until=0,balance=0
 const unlocked=i=>{
   const req=config.cars[i].unlock
   return records.cash>=req.RequiredCash && records.distance>=req.RequiredEndlessDistance
@@ -66,7 +67,6 @@ function home(){
   info('WASD / Arrows  ·  Space drift  ·  Shift boost')
 }
 function garage(i){
-  selected=i
   g.player.vehicle=i
   view.loadCar(i)
   setScreen('garage')
@@ -113,6 +113,11 @@ function options(){
   option('Rivals','rivals',0,6,1);option('Pixel size','pixel',1,4,1)
   option('High camera','camera');option('Reduced motion','reduced')
   option('Master','volume');option('Music','music');option('Effects','effects')
+  const stations=['Soundtrack','Exact Change','Don’t Close Yet']
+  const radio=button('Radio / '+(settings.station||stations[0]),()=>{
+    settings.station=stations[(stations.indexOf(settings.station||stations[0])+1)%stations.length]
+    radio.textContent='Radio / '+settings.station;save()
+  })
   button('Controls',controls);back()
 }
 function controls(){
@@ -213,7 +218,7 @@ window.addEventListener('blur',()=>{if(screen==='play'&&g.mode!=='online')pause(
 
 function hudFrame(){
   const p=g.player,road=highway(g)
-  $('#score').innerHTML=road?'<b>'+Math.floor(g.distance||0)+' m</b><br>'+Math.floor(g.score)+' PTS ×'+(g.multiplier||1):
+  $('#score').innerHTML=road?'<b>'+Math.floor(g.distance||0)+' m</b><br>'+Math.floor(g.score)+' PTS ×'+Math.floor(g.multiplier||1):
     '<b>$'+g.cash+' / '+g.quota+'</b><br>SHIFT '+g.shift+' · '+Math.ceil(g.remaining)+'s'
   const stats=$('#speed')
   stats.innerHTML='<b>'+Math.round(Math.abs(p.speed)*3.6)+'</b> KM/H<br>HP <meter max="100" value="'+p.hp+'"></meter><br>NS <meter value="'+p.boost+'"></meter>'+(p.weapon?'<br>F · '+p.weapon.type+' '+p.weapon.ammo:'')
@@ -221,6 +226,9 @@ function hudFrame(){
   const aim=$('#objective')
   map.hidden=road
   if(road){aim.textContent=g.mode==='daily'?'DAILY  /  '+g.seed:'ENDLESS ROAD';return}
+  if(g.repairShop && Math.hypot(p.x-g.repairShop.x,p.z-g.repairShop.z)<6 && p.hp<100){
+    $('#message').textContent=g.repairShop.busy?'Repairing…':'E · Repair $'+Math.round(g.repairShop.cost)
+  }
   const t=g.target
   if(t){
     const a=Math.atan2(t.x-p.x,t.z-p.z)
@@ -230,12 +238,12 @@ function hudFrame(){
   }else aim.textContent='Find a passenger'
   ctx.clearRect(0,0,276,190)
   ctx.fillStyle='#60547e'
-  for(const x of g.roads.xs)ctx.fillRect(x+134,8,8,175)
-  for(const z of g.roads.zs)ctx.fillRect(9,z+91,258,8)
+  for(const x of g.roads.xs)ctx.fillRect(134-x,8,8,175)
+  for(const z of g.roads.zs)ctx.fillRect(9,91-z,258,8)
   function dot(o,color,r){ctx.beginPath();ctx.fillStyle=color;ctx.arc(138-o.x,95-o.z,r,0,Math.PI*2);ctx.fill()}
   for(const c of g.cars)dot(c,'#ff4771',4)
   for(const o of g.items)if(o.active&&o.kind==='pickup_marker')dot(o,'#ffcf00',4)
-  if(g.repairShop)dot(g.repairShop,'#50dcff',5)
+  for(const shop of config.shops)dot(shop,'#50dcff',5)
   if(t)dot(t,'#24ffa1',7)
   dot(p,'white',6)
 }
@@ -244,6 +252,7 @@ async function boot(){
   config=await fetch('/game/config.json').then(r=>r.json())
   if(!unlocked(settings.vehicle))settings.vehicle=0
   ;[view,{forces}]=await Promise.all([makeView($('#world'),config,settings.vehicle),core])
+  config.fare=forces.Fare
   save();home()
   let last=performance.now(),debt=0,lastHud=0
   function frame(now){

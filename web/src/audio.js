@@ -357,11 +357,14 @@ export class AudioBus {
 
   ensureMusic(screen) {
     if (this.disposed || !this.ctx || this.musicSwitching) return;
-    const group = screen === 'menu' ? 'menu' : (screen === 'end' ? 'end' : 'gameplay');
+    const group = screen === 'menu' ? 'menu' : (screen === 'end' ? 'end' : this.station || 'gameplay');
     if (group === this.musicGroup) return;
     this.musicGroup = group;
 
-    if (group === 'menu') {
+    if (group === 'Exact Change' || group === 'Don’t Close Yet') {
+      const track=group==='Exact Change'?'15_ExactChange':'16_DontCloseYet'
+      this.switchMusic('/assets/audio/music/game/PTX_RADIO_'+track+'_A.ogg',true)
+    } else if (group === 'menu') {
       this.switchMusic('/assets/audio/music/game/PTX_01_MeterGlow_B.ogg', true);
     } else if (group === 'end') {
       this.switchMusic('/assets/audio/music/game/PTX_11_PaidInFull_A.ogg', true);

@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../modes/DriveForces.cs" />
+    <Compile Include="../../modes/FareRules.cs" />
   </ItemGroup>
 </Project>

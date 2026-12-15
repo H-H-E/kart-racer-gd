@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "test": "node --test test/game.test.js",
+    "test": "node --test --test-force-exit test/game.test.js",
     "build": "node build.mjs",
     "dev": "vite",
     "smoke": "node test/smoke.mjs"

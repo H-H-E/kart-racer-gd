@@ -6,6 +6,10 @@ public partial class Program
     public static void Main() { }
 
     [JSExport]
+    public static int Fare(int distance, int passengers, int tip, float panic, bool vip, bool thrill)
+        => FareRules.Calculate(distance, passengers, tip, panic, vip, thrill).Total;
+
+    [JSExport]
     public static float Drive(float speed, float gas, float limit, float acceleration, float approach, bool braking)
         => DriveForces.Longitudinal(speed, gas, limit, acceleration, approach, braking);
 

@@ -6,6 +6,14 @@ import {tickCity} from '../src/city.js'
 import {tickRoad} from '../src/road.js'
 
 const config=JSON.parse(readFileSync('dist/game/config.json'))
+const {forces}=await import('../dist/core/main.js')
+config.fare=forces.Fare
+test('native payout and driving functions run through the shipped WASM',()=>{
+  assert.equal(forces.Fare(2,2,50,50,true,false),830)
+  assert.equal(forces.Fare(0,2,5,0,false,true),120)
+  assert.equal(forces.Drive(30,1,30,21,5,false),0)
+  assert.equal(forces.Grip(5,11,32,1),-32)
+})
 const make=(mode,rivals=0)=>create(config,mode,20261214,{vehicle:0,rivals},{notice(){},end(){},pit(){}})
 const step=(g,n)=>{for(let i=0;i<n;i++)tickCity(g,1/60)}
 test('roster, assets and generated layout are present',()=>{
