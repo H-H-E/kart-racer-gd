@@ -374,11 +374,7 @@ public partial class Kart : RigidBody3D
         DriftAmount = Mathf.MoveToward(DriftAmount, drifting ? 1.0f : 0.0f, dt * (drifting ? 7.0f : 3.5f));
         float gripScale = Mathf.Lerp(1.0f, DriftGripMultiplier, DriftAmount);
 
-        float lateralGripAcceleration = Mathf.Clamp(
-            -lateralSpeed * SideGrip * gripScale,
-            -MaxLateralGripAcceleration * gripScale,
-            MaxLateralGripAcceleration * gripScale
-        );
+        float lateralGripAcceleration = DriveForces.Lateral(lateralSpeed, SideGrip, MaxLateralGripAcceleration, gripScale);
         ApplyCentralForce(sideDirection * lateralGripAcceleration * Mass);
         ApplyCentralForce(-forwardDirection * forwardSpeed * RollingDrag * Mass);
         ApplyCentralForce(-groundNormal * GroundAdhesion * Mass);
@@ -406,28 +402,17 @@ public partial class Kart : RigidBody3D
                 driveAcceleration *= road.Settings.BoostAccelerationFactor;
             }
 
-            float speedInInputDirection = forwardSpeed * Mathf.Sign(_forwardInput);
-            float speedLimitFactor = braking
-                ? 1.0f
-                : Mathf.Clamp((speedLimit - speedInInputDirection) / Mathf.Max(0.01f, SpeedLimitApproachRange), 0.0f, 1.0f);
-
-            if (braking || speedLimitFactor > 0.0f)
-            {
-                ApplyCentralForce(forwardDirection * _forwardInput * driveAcceleration * speedLimitFactor * Mass);
-            }
+            float thrust = DriveForces.Longitudinal(forwardSpeed, _forwardInput, speedLimit, driveAcceleration, SpeedLimitApproachRange, braking);
+            if (thrust != 0.0f)
+                ApplyCentralForce(forwardDirection * thrust * Mass);
         }
 
         if (Mathf.Abs(_steeringInput) > InputDeadzone && planarSpeed > 0.1f)
         {
-            float steeringAuthority = Mathf.Clamp(planarSpeed / MinSteeringSpeed, 0.0f, 1.0f);
-            float speedRatio = Mathf.Clamp(planarSpeed / MaxForwardSpeed, 0.0f, 1.0f);
-            float highSpeedFade = Mathf.Lerp(1.0f, HighSpeedSteeringRetention, speedRatio);
             bool reversing = forwardSpeed < -0.5f ||
                 (Mathf.Abs(forwardSpeed) <= 0.5f && _forwardInput < -InputDeadzone);
-            float reverseMultiplier = reversing ? -1.0f : 1.0f;
-
-            float driftSteering = Mathf.Lerp(1.0f, DriftSteeringBoost, DriftAmount);
-            float targetYawVelocity = -_steeringInput * reverseMultiplier * SteeringSpeed * steeringAuthority * highSpeedFade * driftSteering;
+            float targetYawVelocity = DriveForces.Yaw(_steeringInput, planarSpeed, MinSteeringSpeed, MaxForwardSpeed,
+                HighSpeedSteeringRetention, SteeringSpeed, DriftAmount, DriftSteeringBoost, reversing);
             AngularVelocity = new Vector3(
                 0.0f,
                 Mathf.MoveToward(AngularVelocity.Y, targetYawVelocity, SteeringResponse * dt),
