@@ -35,5 +35,19 @@ try{
  await click('Daily Road')
  await page.getByText(/DAILY  ?\//).waitFor({timeout:15000})
  await capture('daily')
+ await page.close()
+ const phone=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true})
+ phone.on('pageerror',e=>errors.push(e.message))
+ await phone.goto(site,{waitUntil:'domcontentloaded'})
+ await phone.getByText(/Downtown Shift/).tap({timeout:40000})
+ for(const [width,height] of [[390,844],[844,390]]){
+   await phone.setViewportSize({width,height})
+   const blocked=await phone.locator('[data-key]').evaluateAll(buttons=>buttons.filter(button=>{
+     const {x,y,width,height}=button.getBoundingClientRect()
+     return document.elementFromPoint(x+width/2,y+height/2)!==button
+   }).map(b=>b.dataset.key))
+   assert.equal(await phone.locator('[data-key]').count(),6)
+   assert.deepEqual(blocked,[])
+ }
  assert.deepEqual(errors,[])
 }finally{await browser.close();await server?.close()}

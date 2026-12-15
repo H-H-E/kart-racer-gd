@@ -4,3 +4,5 @@
 @media(max-height:570px){section{width:320px}h1{font-size:11vh}h1 br{display:none}h1 em{margin-left:.16em}.checker{display:none}button{padding:.46em}#hud{font-size:16px}#speed{bottom:35%}#map{bottom:36%;width:15vw}#objective{max-width:46%}}
 
 @media(pointer:coarse) and (orientation:landscape){#speed,#map{bottom:44%}#map{width:16vw}}
+@media(pointer:coarse) and (orientation:portrait){#map,#speed{bottom:calc(28vh + 56px)}#speed{font-size:14px}#speed meter{width:15vw}#map{width:24vw}}
+@media(pointer:coarse) and (orientation:landscape) and (max-height:600px){#speed,#map{bottom:46%}#speed{font-size:14px}}

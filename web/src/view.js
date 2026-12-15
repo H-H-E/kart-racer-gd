@@ -208,8 +208,8 @@ export async function makeView(canvas,config,initialCar){
       heading=p.yaw
     }else{
       heading+=Math.atan2(Math.sin(p.yaw-heading),Math.cos(p.yaw-heading))*(1-Math.exp(-dt*10))
-      const dist=settings.camera?8.7:5.9+Math.min(1.6,p.speed*.045)
-      camera.position.set(p.x-Math.sin(heading)*dist,settings.camera?6.2:2.55,p.z-Math.cos(heading)*dist)
+      const dist=(settings.camera?8.7:5.9+Math.min(1.6,p.speed*.045))+(camera.aspect<1?3:0)
+      camera.position.set(p.x-Math.sin(heading)*dist,settings.camera?6.2:camera.aspect<1?4.2:2.55,p.z-Math.cos(heading)*dist)
       look.set(p.x+Math.sin(heading)*5,.76,p.z+Math.cos(heading)*5)
       camera.fov=58+Math.max(0,p.speed)*.30
     }

@@ -195,9 +195,19 @@ export class Input {
       #pain-touch-controls .tc-fire { grid-column:1; grid-row:3; }
       #pain-touch-controls .tc-repair { grid-column:2; grid-row:3; }
       @media (orientation: portrait) {
-        #pain-touch-controls .tc-pad { grid-template-columns:repeat(2,78px); }
-        #pain-touch-controls .tc-gas { grid-column:2; grid-row:1 / span 2; }
-        #pain-touch-controls .tc-brake { grid-column:1; grid-row:1 / span 2; }
+        #pain-touch-controls .tc-pad { grid-template-columns:repeat(2,min(19vw,78px));grid-auto-rows:min(7vh,60px); }
+        #pain-touch-controls .tc-btn { margin:0; padding:3px; text-align:center; font-size:clamp(10px,3vw,12px) }
+        #pain-touch-controls .tc-stick { left:3vw; width:min(37vw,130px);height:min(37vw,130px) }
+        #pain-touch-controls .tc-drift { grid-column:1; grid-row:1; }
+        #pain-touch-controls .tc-boost { grid-column:2; grid-row:1; }
+        #pain-touch-controls .tc-gas { grid-column:2; grid-row:2 / span 2; }
+        #pain-touch-controls .tc-fire { grid-column:1; grid-row:4; }
+        #pain-touch-controls .tc-repair { grid-column:2; grid-row:4; }
+        #pain-touch-controls .tc-brake { grid-column:1; grid-row:2 / span 2; }
+      }
+      @media (orientation: landscape) and (max-height: 600px) {
+        #pain-touch-controls .tc-pad { grid-auto-rows:12vh; gap:5px; bottom:10px; right:10px; grid-template-columns:repeat(3,min(9vw,72px)) }
+        #pain-touch-controls .tc-btn { margin:0; padding:2px; text-align:center; font-size:11px }
       }
     `;
     document.head.appendChild(style);
