@@ -69,6 +69,18 @@ public partial class WebBake : Node
             var config = new {
                 road=Settings(new EndlessRoadSettings()), taxi=Settings(game.GetNode<TaxiMode>("Modes/TaxiMode")),
                 kart=Settings(game.GetNode<Kart>("Kart")), track=Settings(track),
+                progression=new {
+                    ProgressionRules.BountyCashReward,
+                    ProgressionRules.BountyScrapReward,
+                    ProgressionRules.BountyXpReward,
+                    ProgressionRules.BountyNitrousBoost,
+                    ProgressionRules.ThrillBrawlTipPerEvent,
+                    ProgressionRules.ThrillBrawlMaxEvents,
+                    ProgressionRules.EmpShuntDamage,
+                    ProgressionRules.EmpShuntRadius,
+                    ProgressionRules.EmpShuntStunSeconds,
+                    ProgressionRules.RescuedFareMultiplier
+                },
                 cars=Kart.VehicleArchetypes.Select((v,i)=>new {v.Name,v.Subtitle,v.MaxSpeed,v.Acceleration,v.SteeringSpeed,
                     v.DriftChargeMultiplier,v.PanicDampener, unlock=VehicleUnlocks.Get(i)}),
                 roads=new { xs=intersections.Select(v=>v.X).Distinct().Order(), zs=intersections.Select(v=>v.Z).Distinct().Order() },

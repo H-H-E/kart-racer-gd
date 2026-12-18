@@ -44,6 +44,9 @@ public partial class EndlessRoadMode : Node
     /// above 2^24, which would make distinct eight-digit seeds collide.
     /// </summary>
     public int RunSeed { get; private set; }
+    public int TakedownCount { get; private set; }
+    public int NearMissCount { get; private set; }
+    public ProgressionRules.RunProgressionSummary LastProgressionSummary { get; private set; }
 
     private float _stateTimer;
     private Kart _kart;
@@ -86,6 +89,9 @@ public partial class EndlessRoadMode : Node
         Multiplier = 1;
         Health = Settings.VehicleHealth;
         Boost = Settings.BoostMaxCharge;
+        TakedownCount = 0;
+        NearMissCount = 0;
+        LastProgressionSummary = default;
         _chainTimer = _invulnerabilityTimer = 0;
         IsBoosting = false;
         SetState(RunState.Idle);
@@ -95,8 +101,28 @@ public partial class EndlessRoadMode : Node
     {
         if (State == next) return;
         RunState previous = State;
+        if (next == RunState.GameOver && previous != RunState.GameOver)
+        {
+            int meters = Mathf.RoundToInt(DistanceMeters);
+            int xp = ProgressionRules.ComputeEndlessRunXp(meters, TakedownCount, NearMissCount);
+            int scrap = ProgressionRules.ComputeEndlessRunScrap(meters, TakedownCount);
+            RunRecordManager.AwardProgression(xp, scrap, 0, TakedownCount, out var summary);
+            LastProgressionSummary = summary;
+        }
         State = next;
         StateChanged?.Invoke(previous, next);
+    }
+
+    public void RecordTakedown()
+    {
+        if (State == RunState.Running)
+            TakedownCount++;
+    }
+
+    public void RecordNearMiss()
+    {
+        if (State == RunState.Running)
+            NearMissCount++;
     }
 
     public override void _PhysicsProcess(double delta)

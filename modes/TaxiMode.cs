@@ -81,8 +81,34 @@ public partial class TaxiMode : Node3D
     private readonly Dictionary<int, Kart> _settlingDropoffs = new();
     private readonly Dictionary<int, float> _dropoffSettleSeconds = new();
     private readonly List<WeaponPickup> _activeWeaponPickups = new();
+    private readonly List<BumperCrate> _activeBumperCrates = new();
+    private readonly List<BountyCrate> _activeBounties = new();
     private const float DropoffSettleDuration = 0.5f;
     private const float DropoffSettleSpeed = 2.2f;
+
+    // Stage 01 run telemetry & delta progression bookmarks
+    private int _nearFaresRun;
+    private int _modFaresRun;
+    private int _farFaresRun;
+    private int _cleanVipRun;
+    private int _styleTipsRun;
+    private int _highestSingleFareRun;
+    private int _bountiesCollectedRun;
+    private int _rivalsWreckedRun;
+    private int _cratesBrokenRun;
+    private int _bankedNearFares;
+    private int _bankedModFares;
+    private int _bankedFarFares;
+    private int _bankedCleanVips;
+    private int _bankedClearedShifts;
+    private int _bankedBounties;
+    private int _bankedCrates;
+    private int _bankedRivalsWrecked;
+
+    public ProgressionRules.RunProgressionSummary LastProgressionSummary { get; private set; }
+    public int RivalsWreckedRun => _rivalsWreckedRun;
+    public int FaresDeliveredRun => _nearFaresRun + _modFaresRun + _farFaresRun;
+    public int StyleTipsRun => _styleTipsRun;
 
     public override void _Ready()
     {
@@ -150,6 +176,7 @@ public partial class TaxiMode : Node3D
         _currentCashQuota = WinningCashTarget;
         _totalRunCash = 0;
         _lastShiftCash = 0;
+        ResetRunTelemetry();
         StartMatch();
     }
 
@@ -172,6 +199,7 @@ public partial class TaxiMode : Node3D
         _playerDestinations.Clear();
         ClearDropoffAreas();
         ClearPickupZones();
+        ClearBountyCrates();
 
         foreach (int peerId in GetMatchPlayerIds())
             _scores[peerId] = 0;
@@ -204,11 +232,13 @@ public partial class TaxiMode : Node3D
         _currentCashQuota = WinningCashTarget;
         _totalRunCash = 0;
         _lastShiftCash = 0;
+        ResetRunTelemetry();
         _scores.Clear();
         _playerDestinations.Clear();
         ClearDropoffAreas();
         ClearPickupZones();
         ClearWeaponPickups();
+        ClearBountyCrates();
         ActiveDestination = Vector3.Zero;
         GameManager.Instance?.SetAllKartControlsEnabled(true);
         PublishLocalEvents();
@@ -378,6 +408,7 @@ public partial class TaxiMode : Node3D
 
         ClearWeaponPickups();
         var intersections = TrackBuilder.Instance.IntersectionPositions;
+        var usedPositions = new List<Vector3>();
         int count = 0;
         foreach (var pos in intersections)
         {
@@ -391,8 +422,44 @@ public partial class TaxiMode : Node3D
                 };
                 AddChild(weapon);
                 _activeWeaponPickups.Add(weapon);
+                usedPositions.Add(pos);
                 count++;
             }
+        }
+
+        int crateCount = 0;
+        foreach (var pos in intersections)
+        {
+            if (crateCount >= 4)
+                break;
+            if (pos.Length() < 90.0f)
+                continue;
+
+            bool blocked = false;
+            foreach (var used in usedPositions)
+            {
+                if (used.DistanceSquaredTo(pos) < 4.0f)
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked)
+                continue;
+
+            RepairShop nearShop = TrackBuilder.Instance.GetNearestRepairShop(pos);
+            if (nearShop != null && nearShop.GlobalPosition.DistanceTo(pos) < 12.0f)
+                continue;
+
+            var crate = new BumperCrate
+            {
+                Name = $"BumperCrate_{crateCount}",
+                Position = pos + Vector3.Up * 0.1f
+            };
+            AddChild(crate);
+            _activeBumperCrates.Add(crate);
+            usedPositions.Add(pos);
+            crateCount++;
         }
     }
 
@@ -404,6 +471,23 @@ public partial class TaxiMode : Node3D
                 w.QueueFree();
         }
         _activeWeaponPickups.Clear();
+
+        foreach (var c in _activeBumperCrates)
+        {
+            if (IsInstanceValid(c))
+                c.QueueFree();
+        }
+        _activeBumperCrates.Clear();
+    }
+
+    public void ClearBountyCrates()
+    {
+        foreach (var b in _activeBounties)
+        {
+            if (IsInstanceValid(b))
+                b.QueueFree();
+        }
+        _activeBounties.Clear();
     }
 
     public void ApplyShiftAtmosphere(int shift)
@@ -902,14 +986,198 @@ public partial class TaxiMode : Node3D
         BroadcastFullState();
     }
 
+    private int _clearedShiftsRun;
+    private int _recordsFaresBanked;
+    private int _recordsTipsBanked;
+
+    private void ResetRunTelemetry()
+    {
+        _nearFaresRun = 0;
+        _modFaresRun = 0;
+        _farFaresRun = 0;
+        _cleanVipRun = 0;
+        _styleTipsRun = 0;
+        _highestSingleFareRun = 0;
+        _bountiesCollectedRun = 0;
+        _rivalsWreckedRun = 0;
+        _cratesBrokenRun = 0;
+        _clearedShiftsRun = 0;
+        _bankedNearFares = 0;
+        _bankedModFares = 0;
+        _bankedFarFares = 0;
+        _bankedCleanVips = 0;
+        _bankedClearedShifts = 0;
+        _bankedBounties = 0;
+        _bankedCrates = 0;
+        _bankedRivalsWrecked = 0;
+        _recordsFaresBanked = 0;
+        _recordsTipsBanked = 0;
+        LastProgressionSummary = default;
+    }
+
+    public void RecordFareDelivered(int peerId, GameManager.CustomerData passenger, GameManager.FarePayoutBreakdown breakdown, float panic)
+    {
+        if (!Multiplayer.IsServer() || peerId != 1)
+            return;
+
+        switch (passenger.Distance)
+        {
+            case GameManager.CustomerDistance.Far: _farFaresRun++; break;
+            case GameManager.CustomerDistance.Moderate: _modFaresRun++; break;
+            default: _nearFaresRun++; break;
+        }
+        if (passenger.Archetype == GameManager.CustomerArchetype.VIP && panic < 25.0f)
+            _cleanVipRun++;
+
+        _styleTipsRun += Math.Max(0, breakdown.StyleTip);
+        _highestSingleFareRun = Math.Max(_highestSingleFareRun, breakdown.FinalPayout);
+    }
+
+    public void RecordBountyCollected(int peerId)
+    {
+        if (!Multiplayer.IsServer() || peerId != 1)
+            return;
+
+        _bountiesCollectedRun++;
+    }
+
+    public void OnRivalWrecked(int rivalPeerId, int attackerPeerId, Vector3 wreckPos, GameManager.CustomerData? stolenPassenger)
+    {
+        if (!Multiplayer.IsServer() || _phase != MatchPhase.Active)
+            return;
+
+        if (attackerPeerId == 1)
+            _rivalsWreckedRun++;
+
+        var bounty = new BountyCrate
+        {
+            Name = $"BountyCrate_{rivalPeerId}_{Time.GetTicksMsec()}",
+            Position = new Vector3(wreckPos.X, 0.1f, wreckPos.Z)
+        };
+        AddChild(bounty);
+        _activeBounties.Add(bounty);
+
+        if (stolenPassenger.HasValue)
+            SpawnRescuedPickupZone(wreckPos, stolenPassenger.Value);
+    }
+
+    private void SpawnRescuedPickupZone(Vector3 nearPos, GameManager.CustomerData stolen)
+    {
+        if (TrackBuilder.Instance == null || TrackBuilder.Instance.IntersectionPositions.Count == 0)
+            return;
+
+        Vector3 bestPos = Vector3.Zero;
+        float bestDistSq = float.MaxValue;
+        foreach (Vector3 pos in TrackBuilder.Instance.IntersectionPositions)
+        {
+            bool occupied = false;
+            foreach (var zone in _activeZones)
+            {
+                if (IsInstanceValid(zone) && !zone.IsQueuedForDeletion() && zone.GlobalPosition.DistanceSquaredTo(pos) < 1.0f)
+                {
+                    occupied = true;
+                    break;
+                }
+            }
+            if (occupied) continue;
+
+            float dSq = pos.DistanceSquaredTo(nearPos);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                bestPos = pos;
+            }
+        }
+
+        if (bestDistSq == float.MaxValue)
+            bestPos = TrackBuilder.Instance.IntersectionPositions[0];
+
+        var rescuedWealth = stolen.Wealth < GameManager.CustomerWealth.Medium
+            ? GameManager.CustomerWealth.Medium
+            : stolen.Wealth;
+
+        var rescuedZone = new PickupZone
+        {
+            Name = $"PickupZone_Rescued_{_pickupZoneCounter++}",
+            Distance = stolen.Distance,
+            Wealth = rescuedWealth,
+            Archetype = stolen.Archetype,
+            MaxAcceptableDamage = Math.Max(stolen.MaxAcceptableDamage, 50),
+            GroupSize = Math.Max(1, stolen.GroupSize),
+            LoadTime = 0.8f,
+            IsRescuedFare = true,
+            Position = bestPos + Vector3.Up * 0.1f
+        };
+        AddChild(rescuedZone);
+        _activeZones.Add(rescuedZone);
+    }
+
+    private void BankPendingProgression()
+    {
+        int dNear = Math.Max(0, _nearFaresRun - _bankedNearFares);
+        int dMod = Math.Max(0, _modFaresRun - _bankedModFares);
+        int dFar = Math.Max(0, _farFaresRun - _bankedFarFares);
+        int dCleanVip = Math.Max(0, _cleanVipRun - _bankedCleanVips);
+        int dBounties = Math.Max(0, _bountiesCollectedRun - _bankedBounties);
+        int dCrates = Math.Max(0, _cratesBrokenRun - _bankedCrates);
+        int dRivals = Math.Max(0, _rivalsWreckedRun - _bankedRivalsWrecked);
+        int shiftStart = _bankedClearedShifts + 1;
+        int shiftEnd = _clearedShiftsRun;
+
+        int xp = ProgressionRules.ComputeCityRunXp(dNear, dMod, dFar, dCleanVip, shiftStart, shiftEnd, dBounties, dCrates);
+        int scrap = ProgressionRules.ComputeCityRunScrap(shiftStart, shiftEnd, dBounties, dCrates);
+
+        if (xp > 0 || scrap > 0 || dRivals > 0)
+        {
+            RunRecordManager.AwardProgression(xp, scrap, dRivals, 0, out var summary);
+            LastProgressionSummary = summary;
+        }
+        else if (LastProgressionSummary.NewRank == 0)
+        {
+            var data = RunRecordManager.Load();
+            LastProgressionSummary = new ProgressionRules.RunProgressionSummary(0, 0, data.DispatchXp, data.DispatchRank, data.DispatchRank);
+        }
+
+        _bankedNearFares = _nearFaresRun;
+        _bankedModFares = _modFaresRun;
+        _bankedFarFares = _farFaresRun;
+        _bankedCleanVips = _cleanVipRun;
+        _bankedBounties = _bountiesCollectedRun;
+        _bankedCrates = _cratesBrokenRun;
+        _bankedRivalsWrecked = _rivalsWreckedRun;
+        _bankedClearedShifts = _clearedShiftsRun;
+    }
+
+    private void BankRunRecordsDelta(int recordedShift)
+    {
+        int dFares = Math.Max(0, FaresDeliveredRun - _recordsFaresBanked);
+        int dTips = Math.Max(0, _styleTipsRun - _recordsTipsBanked);
+        RunRecordManager.CheckAndRecordRun(recordedShift, _totalRunCash, _highestSingleFareRun, dFares, dTips, out _);
+        _recordsFaresBanked = FaresDeliveredRun;
+        _recordsTipsBanked = _styleTipsRun;
+    }
+
+    public void FlushRunProgressionOnExit()
+    {
+        if (!Multiplayer.IsServer() || !_endlessRunActive)
+            return;
+
+        BankPendingProgression();
+        BankRunRecordsDelta(Math.Max(1, _clearedShiftsRun > 0 ? _clearedShiftsRun : 1));
+    }
+
     private void CompleteEndlessShift()
     {
         _matchActive = false;
         _phase = MatchPhase.Intermission;
         _winnerPeerId = 1;
         _lastShiftCash = GetScore(1);
+        _clearedShiftsRun = Math.Max(_clearedShiftsRun, _shiftNumber);
+        BankPendingProgression();
+        BankRunRecordsDelta(_shiftNumber);
         ClearDropoffAreas();
         ClearPickupZones();
+        ClearBountyCrates();
         GameManager.Instance?.SetAllKartControlsEnabled(false);
         BroadcastMatchState();
     }
@@ -917,7 +1185,8 @@ public partial class TaxiMode : Node3D
     private void EndEndlessRun()
     {
         _lastShiftCash = GetScore(1);
-        RunRecordManager.CheckAndRecordRun(_shiftNumber, _totalRunCash, _lastShiftCash, 0, 0, out _);
+        BankPendingProgression();
+        BankRunRecordsDelta(_shiftNumber);
         EndMatch(FindLeader());
     }
 
@@ -929,6 +1198,7 @@ public partial class TaxiMode : Node3D
         _timeRemaining = Math.Max(0.0, _timeRemaining);
         ClearDropoffAreas();
         ClearPickupZones();
+        ClearBountyCrates();
         GameManager.Instance?.SetAllKartControlsEnabled(false);
         BroadcastMatchState();
     }

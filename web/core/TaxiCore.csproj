@@ -13,5 +13,6 @@
   <ItemGroup>
     <Compile Include="../../modes/DriveForces.cs" />
     <Compile Include="../../modes/FareRules.cs" />
+    <Compile Include="../../modes/ProgressionRules.cs" />
   </ItemGroup>
 </Project>

@@ -120,7 +120,9 @@ public partial class RocketProjectile : Node3D
                         int damage = Mathf.RoundToInt(BaseDamage * falloff);
 
                         kart.ApplyCrownImpact(explosionPos, 12.0f + 10.0f * falloff);
-                        GameManager.Instance?.ApplyVehicleDamage(kart.OwnerPeerId, damage);
+                        GameManager.Instance?.ApplyVehicleDamageFrom(kart.OwnerPeerId, damage, SourcePeerId);
+                        if (kart.OwnerPeerId != SourcePeerId)
+                            GameManager.Instance?.GetKart(SourcePeerId)?.RecordBrawlEvent();
 
                         Vector3 impulseDir = (kart.GlobalPosition - explosionPos).Normalized();
                         if (impulseDir.LengthSquared() < 0.01f)

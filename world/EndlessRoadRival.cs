@@ -251,6 +251,7 @@ public partial class EndlessRoadRival : RigidBody3D
         {
             mode.AddScore(RivalTakedownScore);
             mode.AddBoost(mode.Settings.BoostAwardTakedown * RivalTakedownBoostShare);
+            mode.RecordTakedown();
         }
         AudioManager.Instance?.PlayLocal(AudioManager.Cue.CollisionHeavy, -4.0f, 1.05f);
         RetroNeonCabShell.Instance?.TriggerFloatingCash("RIVAL WRECKED!", new Color(1.0f, 0.62f, 0.12f));
@@ -271,6 +272,7 @@ public partial class EndlessRoadRival : RigidBody3D
         {
             mode.AddScore(450);
             mode.AddBoost(mode.Settings.BoostAwardTakedown);
+            mode.RecordTakedown();
         }
         AudioManager.Instance?.PlayLocal(AudioManager.Cue.CollisionHeavy, -1.0f, 0.95f);
         RetroNeonCabShell.Instance?.TriggerFloatingCash("TAKEDOWN! +BOOST", new Color(1.0f, 0.35f, 0.05f));

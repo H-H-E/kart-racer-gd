@@ -457,6 +457,11 @@ public partial class RetroNeonCabShell : CanvasLayer
         result["vehicle_option"] = validKart ? kart.VehicleOption : -1;
         result["vehicle_name"] = validKart ? kart.VehicleName : string.Empty;
         result["seed"] = endless?.RunSeed ?? 0;
+        var records = RunRecordManager.Load();
+        result["dispatch_rank"] = records.DispatchRank;
+        result["dispatch_xp"] = records.DispatchXp;
+        result["scrap"] = records.Scrap;
+        result["rivals_wrecked_run"] = taxi?.RivalsWreckedRun ?? 0;
         result["results_visible"] = _currentScreen == ShellScreen.Results;
         return result;
     }
@@ -664,6 +669,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     public void ExitToMainMenu()
     {
         if (OnHighway) EndlessRoadDirector.Instance?.Deactivate();
+        else if (!IsNetworked()) TaxiMode.Instance?.FlushRunProgressionOnExit();
         TrackBuilder.Instance?.SetEndlessPresentation(false);
         if (IsNetworked())
             MultiplayerManager.Instance?.Disconnect();
@@ -1837,6 +1843,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (screen == ShellScreen.Main)
         {
             RefreshDailyRunLabel();
+            RefreshDispatchRankLabel();
             RefreshGarageLabel(RunRecordManager.Load());
             FocusFirstButton(_mainMenuScreen);
         }
@@ -2074,9 +2081,13 @@ public partial class RetroNeonCabShell : CanvasLayer
             bool hasGear = true;
             if (currentWeapon != null && !currentWeapon.IsDepleted)
             {
-                string wName = currentWeapon.Class == GameManager.WeaponClass.Rocket ? "ROCKET" : "ASSAULT";
-                _weaponLabel.Text = $"{wName} [{currentWeapon.Ammo}]";
-                _weaponLabel.AddThemeColorOverride("font_color", currentWeapon.Class == GameManager.WeaponClass.Rocket ? Hex("ff007f") : Hex("00f0ff"));
+                _weaponLabel.Text = $"{currentWeapon.DisplayName} [{currentWeapon.Ammo}]";
+                Color wColor = currentWeapon.Class == GameManager.WeaponClass.Rocket
+                    ? Hex("ff007f")
+                    : currentWeapon.Class == GameManager.WeaponClass.Special
+                        ? Hex("35e7f2")
+                        : Hex("00f0ff");
+                _weaponLabel.AddThemeColorOverride("font_color", wColor);
             }
             else
             {
@@ -2516,7 +2527,11 @@ public partial class RetroNeonCabShell : CanvasLayer
             : $"{best - metres:N0} m SHORT OF YOUR BEST";
         _resultHint.Visible = false;
         string route = road.RunSeed == DailyRunSeed() ? $"DAILY ROAD   {road.RunSeed}" : $"ROAD {road.RunSeed}";
-        _resultRecordLabel.Text = best > 0 ? $"{route}    /    PREVIOUS BEST {best:N0} m" : route;
+        string baseRecord = best > 0 ? $"{route}    /    PREVIOUS BEST {best:N0} m" : route;
+        var summary = road.LastProgressionSummary;
+        string progressionText = $"    •    +{summary.EarnedXp} XP  •  +{summary.EarnedScrap} SCRAP"
+            + (summary.RankedUp ? $"  •  ★ RANK UP → RANK {summary.NewRank}!" : "");
+        _resultRecordLabel.Text = baseRecord + progressionText;
         _resultPrimaryButton.Text = "RETRY THIS ROAD";
 
         _pitStopSection.Visible = false;
@@ -2627,7 +2642,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_resultRecordLabel != null)
         {
             var records = RunRecordManager.Load();
-            _resultRecordLabel.Text = $"PERSONAL BESTS: SHIFT {records.BestShiftNumber}  •  CASH ${records.HighestTotalCash:N0}  •  FARE ${records.HighestSingleFare:N0}";
+            var summary = mode?.LastProgressionSummary ?? default;
+            string progressionText = $"  •  +{summary.EarnedXp} XP  •  +{summary.EarnedScrap} SCRAP"
+                + (summary.RankedUp ? $"  •  ★ RANK UP → RANK {summary.NewRank}!" : "");
+            _resultRecordLabel.Text = $"PERSONAL BESTS: SHIFT {records.BestShiftNumber}  •  CASH ${records.HighestTotalCash:N0}  •  FARE ${records.HighestSingleFare:N0}{progressionText}";
         }
 
         RefreshPitStoreButtons();

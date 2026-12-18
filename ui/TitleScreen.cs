@@ -4,6 +4,17 @@ using System;
 public partial class RetroNeonCabShell
 {
     private MenuCab _menuCab;
+    private Label _dispatchRankLabel;
+
+    private void RefreshDispatchRankLabel()
+    {
+        if (_dispatchRankLabel == null)
+            return;
+
+        RunRecordManager.RunRecordData records = RunRecordManager.Load();
+        int xpInRank = ProgressionRules.XpIntoCurrentRank(records.DispatchXp, out int xpNext);
+        _dispatchRankLabel.Text = $"DISPATCH RANK {records.DispatchRank}   •   {xpInRank}/{xpNext} XP   •   {records.Scrap} SCRAP";
+    }
 
     private Control BuildMainMenuScreen()
     {
@@ -33,6 +44,20 @@ void fragment(){
             MouseFilter = Control.MouseFilterEnum.Ignore, AnchorLeft = 0.061f, AnchorRight = 0.061f,
             AnchorTop = 0.205f, AnchorBottom = 0.205f, OffsetTop = -178, OffsetBottom = 178, OffsetRight = 575 };
         screen.AddChild(logo);
+
+        _dispatchRankLabel = MakeLabel("DISPATCH RANK 1   •   0/250 XP   •   0 SCRAP", _fontBody, 24, Hex("f5c451"), HorizontalAlignment.Left);
+        _dispatchRankLabel.Name = "DispatchRankLabel";
+        _dispatchRankLabel.FocusMode = Control.FocusModeEnum.None;
+        _dispatchRankLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+        _dispatchRankLabel.AnchorLeft = 0.061f;
+        _dispatchRankLabel.AnchorRight = 0.061f;
+        _dispatchRankLabel.AnchorTop = 0.355f;
+        _dispatchRankLabel.AnchorBottom = 0.395f;
+        _dispatchRankLabel.OffsetRight = 560;
+        _dispatchRankLabel.AddThemeColorOverride("font_outline_color", Hex("080c20"));
+        _dispatchRankLabel.AddThemeConstantOverride("outline_size", 6);
+        screen.AddChild(_dispatchRankLabel);
+
         _menuCab = new MenuCab { Name = "SelectedCab", AnchorLeft = 0.69f, AnchorRight = 0.69f,
             AnchorTop = 0.620f, AnchorBottom = 0.620f, OffsetLeft = -607, OffsetRight = 607,
             OffsetTop = -304, OffsetBottom = 304, MouseFilter = Control.MouseFilterEnum.Ignore };

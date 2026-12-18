@@ -9,7 +9,7 @@
 
 | Stage | Title | Loop Ring | Status | Branch / PR | Schema | Godot Build | Godot Tests | Web Build | Web Tests | Web Smoke | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **01** | [Combat Bounties & Records](./STAGE_01_COMBAT_BOUNTIES_AND_RECORDS.md) | `Minutes` + `Hours (XP)` | `Not Started` | — | `v2` | `—` | `—` | `—` | `—` | `—` | Baseline `d6f804b` verified prior to roadmap |
+| **01** | [Combat Bounties & Records](./STAGE_01_COMBAT_BOUNTIES_AND_RECORDS.md) | `Minutes` + `Hours (XP)` | `In Review` | `H-H-E/kart-racer-gd` (`codex/loop-stage-01-bounties-progression`) | `v2` | `SKIP*` | `SKIP*` | `SKIP*` | `SKIP*` | `SKIP*` | *Godot 4.6.3 & .NET 8.0.422 absent in VM. Pure C# (`TreatWarningsAsErrors`), JS syntax (`node --check`), Node city/road sim (`stage1-web-test.mjs`), & protected file check PASS. |
 | **02** | [Pit Stop Skills & Cab Perks](./STAGE_02_PIT_STOP_SKILLS_AND_CAB_PERKS.md) | `Hours (Skills)` + `Days (Chars)` | `Not Started` | — | `v3` | `—` | `—` | `—` | `—` | `—` | Depends on Stage 01 |
 | **03** | [Permits, Districts & Rival Factions](./STAGE_03_PERMITS_DISTRICTS_AND_RIVAL_FACTIONS.md) | `Hours (Tradeskills→Loc→Enemies)` | `Not Started` | — | `v4` | `—` | `—` | `—` | `—` | `—` | Depends on Stage 02 |
 | **04** | [Resources & Chop-Shop Crafting](./STAGE_04_RESOURCES_AND_CHOP_SHOP_CRAFTING.md) | `Hours (Resources→Weapons)` | `Not Started` | — | `v5` | `—` | `—` | `—` | `—` | `—` | Depends on Stage 03 |
@@ -39,7 +39,7 @@ Allowed Status values: `Not Started` · `In Progress` · `In Review` · `Blocked
 | Stage | Exported Methods on `Program` | Source C# File(s) |
 | :--- | :--- | :--- |
 | **Baseline** | `Fare`, `Drive`, `Grip`, `Yaw` | `modes/FareRules.cs`, `modes/DriveForces.cs` |
-| **Stage 01** | `FareV2`, `XpForRank`, `RankFromXp`, `ComputeRunXp`, `ComputeRunScrap` | `modes/FareRules.cs`, `modes/ProgressionRules.cs` |
+| **Stage 01** | `FareV2`, `XpForRank`, `RankFromXp`, `XpIntoRank`, `ComputeEndlessXp`, `ComputeEndlessScrap`, `ComputeCityXp`, `ComputeCityScrap` | `modes/FareRules.cs`, `modes/ProgressionRules.cs` |
 | **Stage 02** | `RollPitSkillsJson`, `ComputeCabMasteryLevel`, `CabMasteryXpForLevel`, `RepairCostWithPerks` | `modes/SkillCatalog.cs`, `modes/CabPerkRules.cs` |
 | **Stage 03** | `ClassifyDistrict`, `SelectHighwaySector`, `DistrictBonusRate` | `modes/DistrictRules.cs`, `modes/PermitCatalog.cs` |
 | **Stage 04** | `CanCraftWeapon`, `WeaponStatsJson` | `modes/WeaponCatalog.cs` |
@@ -64,4 +64,5 @@ Allowed Status values: `Not Started` · `In Progress` · `In Review` · `Blocked
 
 | Date (UTC) | Agent / Owner | Stage | Action & Summary | Verification Snapshot |
 | :--- | :--- | :--- | :--- | :--- |
-| `2026-12-17` | Planning / Author | Roadmap | Created 9-file retention loop roadmap suite (`README`, `META_INSTRUCTIONS`, `PROGRESS`, `STAGE_01`–`STAGE_06`) anchored to `d6f804b`. | Docs-only baseline |
+| `2026-12-17` | Planning / Author | Roadmap | Created 9-file retention loop roadmap suite (`README`, `META_INSTRUCTIONS`, `PROGRESS`, `STAGE_01`–`STAGE_06`) anchored to `d6f804b`. | Docs-only baseline (`codex/loop-roadmap-docs` pushed to `H-H-E/kart-racer-gd`) |
+| `2026-12-18` | Stage 01 Implementer | Stage 01 | Implemented Stage 01 across Pure C#/WASM/WebBake, Godot C# & RetroNeonCabShell, Three.js web parity, and Godot/Web tests; pushed `codex/loop-roadmap-docs` & `codex/loop-stage-01-bounties-progression` to `H-H-E/kart-racer-gd`. | PASS: Pure C# (`TreatWarningsAsErrors`), `node --check`, Node city/road sim, protected diff clean. SKIPPED (Godot 4.6.3 & .NET 8.0.422 not installed in VM): Godot smoke, WASM build, Playwright smoke |

@@ -10,6 +10,7 @@ public partial class PickupZone : Area3D
     [Export] public int MaxAcceptableDamage = 30;
     [Export] public int GroupSize = 1;
     [Export] public float LoadTime = 5.0f;
+    [Export] public bool IsRescuedFare = false;
 
     private readonly List<Kart> _overlappingKarts = new();
     private readonly Dictionary<int, float> _boardingTimers = new();
@@ -114,18 +115,21 @@ public partial class PickupZone : Area3D
             GameManager.CustomerDistance.Moderate => "MID",
             _ => "NEAR"
         };
-        string archetypeBadge = Archetype switch
-        {
-            GameManager.CustomerArchetype.VIP => "★ VIP",
-            GameManager.CustomerArchetype.ThrillSeeker => "⚡ THRILL",
-            GameManager.CustomerArchetype.Commuter => $"👥 GROUP ({GroupSize})",
-            _ => "FARE"
-        };
+        string archetypeBadge = IsRescuedFare
+            ? "★ RESCUED FARE"
+            : Archetype switch
+            {
+                GameManager.CustomerArchetype.VIP => "★ VIP",
+                GameManager.CustomerArchetype.ThrillSeeker => "⚡ THRILL",
+                GameManager.CustomerArchetype.Commuter => $"👥 GROUP ({GroupSize})",
+                _ => "FARE"
+            };
+        string subBadge = IsRescuedFare ? $"{wealthSymbols} • 1.25x" : $"{wealthSymbols} • {distanceBadge}";
 
         var hologramLabel = new Label3D
         {
             Name = "FareHologramLabel",
-            Text = $"{archetypeBadge}\n{wealthSymbols} • {distanceBadge}",
+            Text = $"{archetypeBadge}\n{subBadge}",
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             NoDepthTest = true,
             FontSize = 32,
@@ -189,7 +193,7 @@ public partial class PickupZone : Area3D
         int selectedHealth = int.MinValue;
         foreach (Kart kart in _overlappingKarts)
         {
-            if (!IsInstanceValid(kart) || kart.LinearVelocity.Length() >= 0.8f || kart.ActivePassenger.HasValue)
+            if (!IsInstanceValid(kart) || kart.LinearVelocity.Length() >= 0.8f || kart.ActivePassenger.HasValue || kart.StunTimer > 0.0f)
                 continue;
 
             int health = GameManager.Instance.GetPlayerHealth(kart.OwnerPeerId);
@@ -307,7 +311,8 @@ public partial class PickupZone : Area3D
             Archetype = Archetype,
             MaxAcceptableDamage = MaxAcceptableDamage,
             GroupSize = GroupSize,
-            LoadTime = LoadTime
+            LoadTime = LoadTime,
+            RescuedMultiplier = IsRescuedFare ? ProgressionRules.RescuedFareMultiplier : 1.0f
         };
 
         kart.BoardPassenger(data);

@@ -587,25 +587,46 @@ public partial class GameManager : Node
         return _playerStates.TryGetValue(id, out var state) ? state.Money : 0;
     }
 
-    public void ApplyVehicleDamage(int id, int damage)
+    public void ApplyVehicleDamage(int id, int damage) => ApplyVehicleDamageFrom(id, damage, 0);
+
+    public void ApplyVehicleDamageFrom(int id, int damage, int attackerPeerId)
     {
-        if (_playerStates.TryGetValue(id, out var state))
+        if (!_playerStates.TryGetValue(id, out var state))
+            return;
+
+        // Suppress damage while a repair is in progress: the kart is locked
+        // in the bay and all HP changes (including this would-be reduction)
+        // are deferred until the repair completes. Leaving the bay early
+        // cancels the repair and the kart takes damage normally again.
+        if (TrackBuilder.Instance != null && TrackBuilder.Instance.IsPeerBeingRepaired(id))
+            return;
+
+        Kart targetKart = _playerKarts.GetValueOrDefault(id);
+        if (attackerPeerId > 0 && attackerPeerId != id && targetKart != null && GodotObject.IsInstanceValid(targetKart))
+            targetKart.RecordAttacker(attackerPeerId);
+
+        int effectiveDamage = state.HasArmorPlating ? Mathf.Max(1, Mathf.RoundToInt(damage * 0.75f)) : damage;
+        state.Health = Mathf.Max(0, state.Health - effectiveDamage);
+        SyncPlayerState(id, state.Score, state.Money, state.Health);
+
+        if (state.Health <= 0)
         {
-            // Suppress damage while a repair is in progress: the kart is locked
-            // in the bay and all HP changes (including this would-be reduction)
-            // are deferred until the repair completes. Leaving the bay early
-            // cancels the repair and the kart takes damage normally again.
-            if (TrackBuilder.Instance != null && TrackBuilder.Instance.IsPeerBeingRepaired(id))
-                return;
+            Vector3 wreckPos = targetKart != null && GodotObject.IsInstanceValid(targetKart) ? targetKart.GlobalPosition : Vector3.Zero;
+            CustomerData? stolenPassenger = targetKart != null && GodotObject.IsInstanceValid(targetKart) ? targetKart.ActivePassenger : null;
+            bool hasAttacker = targetKart != null && GodotObject.IsInstanceValid(targetKart) && targetKart.TryGetRecentAttacker(out int creditedPeerId);
+            if (!hasAttacker) creditedPeerId = attackerPeerId;
 
-            int effectiveDamage = state.HasArmorPlating ? Mathf.Max(1, Mathf.RoundToInt(damage * 0.75f)) : damage;
-            state.Health = Mathf.Max(0, state.Health - effectiveDamage);
-            SyncPlayerState(id, state.Score, state.Money, state.Health);
+            targetKart?.BroadcastDestroyedAudio();
+            RespawnAtDepot(id);
 
-            if (state.Health <= 0)
+            if (id >= 100 && targetKart != null && GodotObject.IsInstanceValid(targetKart))
             {
-                _playerKarts.GetValueOrDefault(id)?.BroadcastDestroyedAudio();
-                RespawnAtDepot(id);
+                targetKart.ApplyStun(4.0f);
+                if (creditedPeerId > 0 && creditedPeerId < 100)
+                {
+                    _playerKarts.GetValueOrDefault(creditedPeerId)?.RecordBrawlEvent();
+                    TaxiMode.Instance?.OnRivalWrecked(id, creditedPeerId, wreckPos, stolenPassenger);
+                }
             }
         }
     }
@@ -625,10 +646,13 @@ public partial class GameManager : Node
         if (!_playerKarts.TryGetValue(id, out Kart kart) || !kart.ActivePassenger.HasValue) return default;
 
         var passenger = kart.ActivePassenger.Value;
+        int brawlEvents = kart.ConsumeBrawlEvents();
+        float rescuedMult = passenger.RescuedMultiplier > 0.0f ? passenger.RescuedMultiplier : 1.0f;
 
         var (scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout) = FareRules.Calculate(
             (int)passenger.Distance, passenger.GroupSize, kart.ConsumeStyleTip(), kart.PanicMeter,
-            passenger.Archetype == CustomerArchetype.VIP, passenger.Archetype == CustomerArchetype.ThrillSeeker);
+            passenger.Archetype == CustomerArchetype.VIP, passenger.Archetype == CustomerArchetype.ThrillSeeker,
+            brawlEvents, rescuedMult);
         FarePayoutBreakdown breakdown = new(scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout);
 
         if (_playerStates.TryGetValue(id, out var state))
@@ -637,6 +661,7 @@ public partial class GameManager : Node
             state.Score += finalPayout;
             SyncPlayerState(id, state.Score, state.Money, state.Health);
 
+            TaxiMode.Instance?.RecordFareDelivered(id, passenger, breakdown, kart.PanicMeter);
             TaxiMode.Instance?.AddCashScore(id, finalPayout);
         }
 
@@ -669,6 +694,7 @@ public partial class GameManager : Node
 
         int weaponClass = state.CurrentWeapon != null ? (int)state.CurrentWeapon.Class : -1;
         int weaponAmmo = state.CurrentWeapon?.Ammo ?? 0;
+        string weaponId = state.CurrentWeapon?.WeaponId ?? "";
 
         // Only the authority publishes. A client applying its own copy would otherwise
         // attempt an authority-mode RPC, which Godot rejects.
@@ -676,17 +702,17 @@ public partial class GameManager : Node
         if (isAuthority && Multiplayer.HasMultiplayerPeer())
         {
             Rpc(nameof(SyncPlayerStateRpc), id, score, money, health,
-                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo);
+                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId);
         }
         else
         {
             SyncPlayerStateRpc(id, score, money, health,
-                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo);
+                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId);
         }
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
-    private void SyncPlayerStateRpc(int id, int score, int money, int health, bool armor, int nitrous, bool radar, int weaponClass, int weaponAmmo)
+    private void SyncPlayerStateRpc(int id, int score, int money, int health, bool armor, int nitrous, bool radar, int weaponClass, int weaponAmmo, string weaponId)
     {
         if (!_playerStates.ContainsKey(id))
             _playerStates[id] = new PlayerState();
@@ -698,7 +724,7 @@ public partial class GameManager : Node
         state.HasArmorPlating = armor;
         state.NitrousCharges = nitrous;
         state.HasFareRadar = radar;
-        state.CurrentWeapon = weaponClass < 0 ? null : new Weapon { Class = (WeaponClass)weaponClass, Ammo = weaponAmmo };
+        state.CurrentWeapon = weaponClass < 0 ? null : new Weapon { Class = (WeaponClass)weaponClass, Ammo = weaponAmmo, WeaponId = weaponId ?? "" };
     }
 
     // --- Customer archetypes + data structures ---
@@ -715,6 +741,7 @@ public partial class GameManager : Node
         public int MaxAcceptableDamage;
         public int GroupSize;
         public float LoadTime; // 5-10s
+        public float RescuedMultiplier;
     }
 
     // --- Weapon classes + inventory ---
@@ -725,7 +752,11 @@ public partial class GameManager : Node
     {
         public WeaponClass Class;
         public int Ammo;
+        public string WeaponId = "";
         public bool IsDepleted => Ammo <= 0;
+        public string DisplayName => WeaponId == "emp_shunt"
+            ? "EMP SHUNT"
+            : Class == WeaponClass.Rocket ? "ROCKET" : Class == WeaponClass.Assault ? "ASSAULT" : "SPECIAL";
     }
 
     public bool ShouldSpawnWeapon(Vector3 pos, float depotDistThreshold = 30f)
@@ -778,6 +809,20 @@ public partial class GameManager : Node
             return true;
         }
         return false;
+    }
+
+    public bool TryGrantNitrous(int id, int amount, int maxCharges = 3)
+    {
+        if (amount <= 0 || !_playerStates.TryGetValue(id, out var state))
+            return false;
+
+        int next = Mathf.Min(maxCharges, state.NitrousCharges + amount);
+        if (next == state.NitrousCharges)
+            return false;
+
+        state.NitrousCharges = next;
+        SyncPlayerState(id, state.Score, state.Money, state.Health);
+        return true;
     }
 
     public bool TryPurchaseRadar(int id, int cost)
@@ -844,6 +889,24 @@ public partial class GameManager : Node
 
     public bool AddNudgeCharge(int id)
     {
-        return false;
+        if (!_playerStates.TryGetValue(id, out var state))
+            return false;
+
+        if (state.CurrentWeapon != null &&
+            !state.CurrentWeapon.IsDepleted &&
+            state.CurrentWeapon.WeaponId == "emp_shunt")
+        {
+            return false;
+        }
+
+        state.CurrentWeapon = new Weapon
+        {
+            Class = WeaponClass.Special,
+            WeaponId = "emp_shunt",
+            Ammo = 1
+        };
+        SyncWeaponState(id);
+        _playerKarts.GetValueOrDefault(id)?.TriggerSpeechBubble("ARMED: EMP SHUNT [1]");
+        return true;
     }
 }

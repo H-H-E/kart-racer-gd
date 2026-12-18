@@ -53,6 +53,12 @@ public partial class KartAIController : Node
             return;
         }
 
+        if (_kart.StunTimer > 0.0f)
+        {
+            _kart.SetAIInput(0.0f, 0.0f);
+            return;
+        }
+
         Vector3 targetPos = Vector3.Zero;
         bool hasPassenger = _kart.ActivePassenger.HasValue;
         bool isRammingPlayer = false;

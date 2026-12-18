@@ -11,6 +11,7 @@ public static class RunRecordManager
 
     public class RunRecordData
     {
+        public int SchemaVersion { get; set; } = ProgressionRules.CurrentSchemaVersion;
         public int BestShiftNumber { get; set; } = 1;
         public int HighestTotalCash { get; set; } = 0;
         public int HighestSingleFare { get; set; } = 0;
@@ -25,6 +26,13 @@ public static class RunRecordManager
 
         /// <summary>Best endless distance across every seed, used for garage unlocks.</summary>
         public int BestEndlessDistance { get; set; } = 0;
+
+        // Stage 01 (SchemaVersion 2) progression fields
+        public int DispatchXp { get; set; } = 0;
+        public int DispatchRank { get; set; } = 1;
+        public int Scrap { get; set; } = 0;
+        public int LifetimeRivalsWrecked { get; set; } = 0;
+        public int LifetimeEndlessTakedowns { get; set; } = 0;
     }
 
     public static RunRecordData Load()
@@ -42,6 +50,15 @@ public static class RunRecordManager
             RunRecordData data = JsonSerializer.Deserialize<RunRecordData>(json) ?? new RunRecordData();
             // Records written before endless tracking existed have no map for it.
             data.BestEndlessDistanceBySeed ??= new Dictionary<string, int>();
+            if (data.SchemaVersion < ProgressionRules.CurrentSchemaVersion)
+            {
+                data.SchemaVersion = ProgressionRules.CurrentSchemaVersion;
+                data.DispatchXp = Math.Max(0, data.DispatchXp);
+                data.Scrap = Math.Max(0, data.Scrap);
+                data.LifetimeRivalsWrecked = Math.Max(0, data.LifetimeRivalsWrecked);
+                data.LifetimeEndlessTakedowns = Math.Max(0, data.LifetimeEndlessTakedowns);
+            }
+            data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
             return data;
         }
         catch
@@ -52,12 +69,36 @@ public static class RunRecordManager
 
     public static void Save(RunRecordData data)
     {
+        data.SchemaVersion = ProgressionRules.CurrentSchemaVersion;
+        data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
         using var file = FileAccess.Open(ResolvedRecordsFilePath, FileAccess.ModeFlags.Write);
         if (file == null)
             return;
 
         string json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
         file.StoreString(json);
+    }
+
+    /// <summary>
+    /// Awards Dispatch XP, Scrap, and takedown tallies atomically and returns the rank transition summary.
+    /// </summary>
+    public static void AwardProgression(int earnedXp, int earnedScrap, int rivalsWrecked, int endlessTakedowns, out ProgressionRules.RunProgressionSummary summary)
+    {
+        RunRecordData current = Load();
+        int oldRank = ProgressionRules.ComputeRankFromTotalXp(current.DispatchXp);
+        int safeXp = Math.Max(0, earnedXp);
+        int safeScrap = Math.Max(0, earnedScrap);
+
+        current.DispatchXp += safeXp;
+        current.Scrap += safeScrap;
+        current.LifetimeRivalsWrecked += Math.Max(0, rivalsWrecked);
+        current.LifetimeEndlessTakedowns += Math.Max(0, endlessTakedowns);
+
+        int newRank = ProgressionRules.ComputeRankFromTotalXp(current.DispatchXp);
+        current.DispatchRank = newRank;
+        Save(current);
+
+        summary = new ProgressionRules.RunProgressionSummary(safeXp, safeScrap, current.DispatchXp, oldRank, newRank);
     }
 
     /// <summary>
@@ -118,8 +159,8 @@ public static class RunRecordManager
             isNewRecord = true;
         }
 
-        current.TotalFaresDelivered += faresCount;
-        current.TotalStyleTipsEarned += styleTips;
+        current.TotalFaresDelivered += Math.Max(0, faresCount);
+        current.TotalStyleTipsEarned += Math.Max(0, styleTips);
 
         Save(current);
         return isNewRecord;

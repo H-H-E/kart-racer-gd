@@ -23,7 +23,7 @@ function paint(color){
 
 function marker(kind) {
   const pickup=kind==='pickup_marker', drop=kind==='dropoff_marker', repair=kind==='repair_shop'
-  const color=drop?0x61ffab:pickup?0xffda32:repair?0x59e7ff:kind==='crate'?0xff6924:0x45ffff
+  const color=drop?0x61ffab:pickup?0xffda32:repair?0x59e7ff:kind==='crate'?0xff6924:kind==='bounty'?0xffd63c:kind==='emp_shunt'?0x19eaff:0x45ffff
   const root=new T.Group(),mat=light(color)
   const add=(geo,m,y)=>{const o=new T.Mesh(geo,m); o.position.y=y;root.add(o);return o}
   if(pickup || drop || repair){
@@ -37,9 +37,12 @@ function marker(kind) {
       for (const x of [-.13,.13])add(cube,light(0x362555),.34).position.x=x
       root.children.slice(-2).forEach(o=>o.scale.set(.19,.64,.24))
     }
-  } else if(kind==='crate') {
+  } else if(kind==='crate' || kind==='emp_shunt') {
     add(cube,mat,.6).scale.setScalar(1.2)
-    add(cube,light(0x5b3147),.6).scale.set(.25,1.24,1.24)
+    add(cube,light(kind==='emp_shunt'?0x112a44:0x5b3147),.6).scale.set(.25,1.24,1.24)
+  } else if(kind==='bounty') {
+    add(new T.OctahedronGeometry(.72),mat,1.25)
+    add(new T.TorusGeometry(.95,.07,6,24),light(0x35e7f2),.32).rotation.x=-Math.PI/2
   } else {
     add(new T.OctahedronGeometry(.62),mat,1.12)
     add(new T.TorusGeometry(.79,.055,5,20),light(0xffffff),1.12)
@@ -194,6 +197,7 @@ export async function makeView(canvas,config,initialCar){
       obj.visible=true
       obj.position.set(item.x,.03,item.z)
       obj.rotation.y=g.time*(kind==='crate'||fleet[kind]?0:1.65)
+      obj.scale.setScalar(item.rescued?1.18+Math.sin(g.time*6)*.08:1)
       n++
     }
     for(const [i,o] of items)if(i>=n)o.visible=false

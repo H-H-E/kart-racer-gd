@@ -8,9 +8,75 @@ const $=s=>document.querySelector(s)
 const panel=$('#panel'),main=$('main'),hud=$('#hud'),map=$('#map'),ctx=map.getContext('2d')
 const audio=new AudioBus(),input=new Input(action)
 const store='pain.taxi.v1'
+function migrateRecords(r){
+  const rec=r&&typeof r==='object'?r:{}
+  return {
+    cash:Math.max(0,rec.cash||0),
+    shift:Math.max(1,rec.shift||1),
+    distance:Math.max(0,rec.distance||0),
+    seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
+    fares:Math.max(0,rec.fares||0),
+    schemaVersion:2,
+    xp:Math.max(0,rec.xp||0),
+    rank:Math.max(1,rec.rank||1),
+    scrap:Math.max(0,rec.scrap||0),
+    rivalsWrecked:Math.max(0,rec.rivalsWrecked||0),
+    endlessTakedowns:Math.max(0,rec.endlessTakedowns||0),
+  }
+}
+function xpForRank(rank){
+  if(forces?.XpForRank)return forces.XpForRank(rank)
+  const r=Math.max(1,rank),d=r-1
+  return 250+d*150+d*d*25
+}
+function rankFromXp(totalXp){
+  if(forces?.RankFromXp)return forces.RankFromXp(totalXp)
+  let rem=Math.max(0,totalXp),rank=1
+  while(true){const need=xpForRank(rank);if(rem<need)return rank;rem-=need;rank++}
+}
+function xpIntoRank(totalXp){
+  let rem=Math.max(0,totalXp),rank=1
+  while(true){
+    const need=xpForRank(rank)
+    if(rem<need)return {rank,into:forces?.XpIntoRank?forces.XpIntoRank(totalXp):rem,need}
+    rem-=need;rank++
+  }
+}
+const saved=(()=>{try{return JSON.parse(localStorage.getItem(store)||'{}')}catch{return {}}})()
 const settings={vehicle:0,paint:'',sign:true,rivals:2,pixel:innerWidth>1200?2:1,camera:false,reduced:false,volume:.55,music:.48,effects:.8,muted:false,
-  records:{cash:0,shift:1,distance:0,seeds:{},fares:0},...JSON.parse(localStorage.getItem(store)||'{}')}
+  ...saved,records:migrateRecords(saved?.records)}
 const records=settings.records
+records.rank=rankFromXp(records.xp)
+function bankProgression(shiftCleared){
+  if(!g||g.mode==='menu'||g._progressionBanked)return g?._lastProgression||null
+  g._progressionBanked=true
+  const oldRank=rankFromXp(records.xp)
+  let earnedXp=0,earnedScrap=0
+  if(highway(g)){
+    const dist=Math.floor(g.distance||0),td=g.takedowns||0,nm=g.nearMisses||0
+    earnedXp=forces?.ComputeEndlessXp?forces.ComputeEndlessXp(dist,td,nm):Math.floor(dist/15)+td*45+Math.min(80,nm)*8
+    earnedScrap=forces?.ComputeEndlessScrap?forces.ComputeEndlessScrap(dist,td):Math.floor(dist/40)+td*15
+    records.endlessTakedowns+=td
+  }else if(g._city){
+    const s=g._city
+    const cs=shiftCleared?g.shift:1,ce=shiftCleared?g.shift:0
+    let shiftXp=0,shiftScrap=0
+    for(let sh=Math.max(1,cs);sh<=ce;sh++){shiftXp+=150*sh;shiftScrap+=30*sh}
+    earnedXp=forces?.ComputeCityXp
+      ?forces.ComputeCityXp(s.nearFares||0,s.modFares||0,s.farFares||0,s.cleanVips||0,cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
+      :((s.nearFares||0)*40+(s.modFares||0)*75+(s.farFares||0)*120+(s.cleanVips||0)*30+shiftXp+(s.bountiesCollected||0)*60+(s.cratesBroken||0)*10)
+    earnedScrap=forces?.ComputeCityScrap
+      ?forces.ComputeCityScrap(cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
+      :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10)
+    records.rivalsWrecked+=s.rivalsWrecked||0
+  }
+  records.xp+=earnedXp
+  records.scrap+=earnedScrap
+  const newRank=rankFromXp(records.xp)
+  records.rank=newRank
+  save()
+  return g._lastProgression={earnedXp,earnedScrap,oldRank,newRank,rankedUp:newRank>oldRank}
+}
 function save(){
   localStorage.setItem(store,JSON.stringify(settings))
   audio.station=settings.station
@@ -54,6 +120,8 @@ function home(){
   g.player.z=config.roads.zs[0]
   setScreen('home')
   panel.innerHTML='<h1>PAIN<br><em>TAXI</em></h1><div class="checker"></div><small>'+config.cars[settings.vehicle].Name+'  /  '+settings.rivals+' RIVALS</small>'
+  const xpInfo=xpIntoRank(records.xp)
+  info('RANK '+records.rank+'  ·  '+xpInfo.into+'/'+xpInfo.need+' XP  ·  '+records.scrap+' SCRAP')
   button('Downtown Shift  →',()=>start('city'),true)
   const modes=row()
   button('Endless Road',()=>start('road'),false,modes)
@@ -86,7 +154,13 @@ function garage(i){
 }
 function stats(){
   setScreen('records')
+  const xpInfo=xpIntoRank(records.xp)
   panel.innerHTML='<small>DISPATCH LOG</small><h2>Records</h2>'
+  info('Dispatch Rank    '+records.rank)
+  info('Dispatch XP    '+records.xp+' ('+xpInfo.into+'/'+xpInfo.need+')')
+  info('Scrap    '+records.scrap)
+  info('Rivals Wrecked    '+records.rivalsWrecked)
+  info('Endless Takedowns    '+records.endlessTakedowns)
   info('Highest shift    '+records.shift)
   info('Top run    $'+records.cash)
   info('Fares delivered    '+records.fares)
@@ -172,9 +246,16 @@ function start(mode,seed=Math.floor(Math.random()*2147483646)+1){
 function pause(){
   if(screen==='paused'){setScreen('play');return}
   if(screen!=='play')return
-  if(g.mode==='online'){notice('Online • Esc again to leave');if(g.leave>performance.now())home();else g.leave=performance.now()+2000;return}
+  if(g.mode==='online'){
+    notice('Online • Esc again to leave')
+    if(g.leave>performance.now()){bankProgression(false);home()}
+    else g.leave=performance.now()+2000
+    return
+  }
   setScreen('paused');panel.innerHTML='<h2>Paused</h2>'
-  button('Resume',pause,true);button('Restart',()=>start(g.mode,g.seed));button('Menu',home)
+  button('Resume',pause,true)
+  button('Restart',()=>{bankProgression(false);start(g.mode,g.seed)})
+  button('Menu',()=>{bankProgression(false);home()})
 }
 function finish(reason,pit=false){
   if(screen!=='play')return
@@ -184,24 +265,27 @@ function finish(reason,pit=false){
   records.cash=Math.max(records.cash,g.total)
   records.shift=Math.max(records.shift,g.shift)
   balance+=g.cash
+  const prog=bankProgression(pit)
   save();audio.play(pit?'cash':'end')
-  if(pit)return pitMenu()
+  if(pit)return pitMenu(prog)
   setScreen('end')
   panel.innerHTML='<h2>Shift over</h2>'
   if(highway(g))info(dist+' m  ·  '+Math.floor(g.score)+' pts  ·  Seed '+g.seed)
   else info('Shift '+g.shift+'  ·  $'+g.total+' earned')
+  if(prog)info('+'+prog.earnedXp+' XP  ·  +'+prog.earnedScrap+' SCRAP'+(prog.rankedUp?'  ·  ★ RANK UP → RANK '+prog.newRank+'!':''))
   if(g.mode==='online'){
     for(const c of g.cars)info((c===g.player?'You':'Driver')+'  $'+(c===g.player?g.score:c.score||0))
     room?.close()
   }else button('Retry',()=>start(g.mode,g.seed),true)
   button('Menu',home)
 }
-function pitMenu(){
+function pitMenu(prog=g?._lastProgression){
   setScreen('pit')
   panel.innerHTML='<small>SHIFT '+g.shift+' CLEARED</small><h2>Pit stop</h2>'
   info('$'+balance+' available  ·  '+Math.round(g.player.hp)+'% health')
+  if(prog)info('+'+prog.earnedXp+' XP  ·  +'+prog.earnedScrap+' SCRAP'+(prog.rankedUp?'  ·  ★ RANK UP → RANK '+prog.newRank+'!':''))
   for(const [name,cost,key,val] of [['Repair',100,'hp',100],['Armor',200,'armor',true],['Nitrous',150,'boost',1],['Radar',150,'radar',true]]){
-    button(name+'  $'+cost,()=>{balance-=cost;g.player[key]=val;pitMenu()},false,panel,balance<cost||g.player[key]===val)
+    button(name+'  $'+cost,()=>{balance-=cost;g.player[key]=val;pitMenu(prog)},false,panel,balance<cost||g.player[key]===val)
   }
   button('Next shift',()=>{nextShift(g);g._city.hasRadar=g.player.radar;setScreen('play')},true)
   button('Menu',home)
@@ -221,7 +305,8 @@ function hudFrame(){
   $('#score').innerHTML=road?'<b>'+Math.floor(g.distance||0)+' m</b><br>'+Math.floor(g.score)+' PTS ×'+Math.floor(g.multiplier||1):
     '<b>$'+g.cash+' / '+g.quota+'</b><br>SHIFT '+g.shift+' · '+Math.ceil(g.remaining)+'s'
   const stats=$('#speed')
-  stats.innerHTML='<b>'+Math.round(Math.abs(p.speed)*3.6)+'</b> KM/H<br>HP <meter max="100" value="'+p.hp+'"></meter><br>NS <meter value="'+p.boost+'"></meter>'+(p.weapon?'<br>F · '+p.weapon.type+' '+p.weapon.ammo:'')
+  const wLabel=p.weapon?(p.weapon.type==='emp_shunt'?'EMP SHUNT':p.weapon.type):''
+  stats.innerHTML='<b>'+Math.round(Math.abs(p.speed)*3.6)+'</b> KM/H<br>HP <meter max="100" value="'+p.hp+'"></meter><br>NS <meter value="'+p.boost+'"></meter>'+(p.weapon?'<br>F · '+wLabel+' '+p.weapon.ammo:'')
   $('#message').textContent=g.countdown>0?Math.ceil(g.countdown):performance.now()<until?flash:''
   const aim=$('#objective')
   map.hidden=road
@@ -242,7 +327,11 @@ function hudFrame(){
   for(const z of g.roads.zs)ctx.fillRect(9,91-z,258,8)
   function dot(o,color,r){ctx.beginPath();ctx.fillStyle=color;ctx.arc(138-o.x,95-o.z,r,0,Math.PI*2);ctx.fill()}
   for(const c of g.cars)dot(c,'#ff4771',4)
-  for(const o of g.items)if(o.active&&o.kind==='pickup_marker')dot(o,'#ffcf00',4)
+  for(const o of g.items){
+    if(!o.active)continue
+    if(o.kind==='pickup_marker')dot(o,o.rescued?'#00e5ff':'#ffcf00',o.rescued?5:4)
+    else if(o.kind==='bounty')dot(o,'#ffd700',5)
+  }
   for(const shop of config.shops)dot(shop,'#50dcff',5)
   if(t)dot(t,'#24ffa1',7)
   dot(p,'white',6)
@@ -252,7 +341,8 @@ async function boot(){
   config=await fetch('/game/config.json').then(r=>r.json())
   if(!unlocked(settings.vehicle))settings.vehicle=0
   ;[view,{forces}]=await Promise.all([makeView($('#world'),config,settings.vehicle),core])
-  config.fare=forces.Fare
+  config.fare=forces.FareV2||((d,p,t,pa,v,th)=>forces.Fare(d,p,t,pa,v,th))
+  records.rank=rankFromXp(records.xp)
   save();home()
   let last=performance.now(),debt=0,lastHud=0
   function frame(now){

@@ -1,8 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,statSync} from 'node:fs'
-import {create, nextShift} from '../src/game.js'
-import {tickCity} from '../src/city.js'
+import {create, nextShift, tick} from '../src/game.js'
+import {tickCity, damageRival, recordBrawl} from '../src/city.js'
 import {tickRoad} from '../src/road.js'
 
 const config=JSON.parse(readFileSync('dist/game/config.json'))
@@ -75,3 +75,63 @@ test('daily layout repeatability and bounded highway stream',()=>{
   g.player.hp=0;tickRoad(g,1/60)
   assert.ok(ended)
 })
+test('stage 01 WASM progression and FareV2 formulas run cleanly',()=>{
+  assert.equal(forces.FareV2(0,2,5,0,false,true,5,1.0),320)
+  assert.equal(forces.FareV2(0,2,5,0,false,true,8,1.0),320)
+  assert.equal(forces.FareV2(1,2,0,0,false,false,0,1.25),413)
+  assert.equal(forces.XpForRank(1),250)
+  assert.equal(forces.XpForRank(2),425)
+  assert.equal(forces.RankFromXp(0),1)
+  assert.equal(forces.RankFromXp(249),1)
+  assert.equal(forces.RankFromXp(250),2)
+  assert.equal(forces.RankFromXp(675),3)
+  assert.equal(forces.XpIntoRank(250),0)
+  assert.equal(forces.ComputeEndlessXp(300,2,5),150)
+  assert.equal(forces.ComputeEndlessScrap(400,2),40)
+  assert.equal(forces.ComputeCityXp(1,1,1,1,1,1,1,2),495)
+  assert.equal(forces.ComputeCityScrap(1,1,1,2),75)
+})
+test('stage 01 city emp shunt, rival wreck bounty, rescued fare, and brawl bonus',()=>{
+  const s1Config={...config,fare:forces.FareV2}
+  const g=create(s1Config,'city',20261214,{vehicle:0,rivals:2},{notice(){},end(){},pit(){}})
+  const emps=g.items.filter(it=>it.kind==='emp_shunt'&&it.active)
+  assert.equal(emps.length,4)
+  g._city.phase='active';g._city.countdown=0;g.countdown=0
+  g.player.x=emps[0].x;g.player.z=emps[0].z
+  tickCity(g,1/60)
+  assert.equal(g.player.weapon?.type,'emp_shunt')
+  const rival=g.cars.find(c=>c.kind==='rival')
+  assert.ok(rival)
+  rival.x=g.player.x+4;rival.z=g.player.z
+  rival.ai.fare={distance:'near',wealth:'low',archetype:'vip',maxDamage:25,groupSize:1,loadTime:2}
+  g.input={gas:0,steer:0,drift:false,boost:false,fire:true}
+  tick(g,1/60,forces)
+  assert.ok(rival.hp<=75)
+  assert.ok(rival.stunTimer>0)
+  assert.equal(g.player.weapon,null)
+  damageRival(g,rival,999,'player')
+  assert.equal(g._city.rivalsWrecked,1)
+  const bounty=g.items.find(it=>it.kind==='bounty'&&it.active)
+  const rescued=g.items.find(it=>it.kind==='pickup_marker'&&it.rescued)
+  assert.ok(bounty)
+  assert.ok(rescued)
+  assert.notEqual(rescued.wealth,'low')
+  g.player.x=bounty.x;g.player.z=bounty.z
+  tickCity(g,1/60)
+  assert.ok(g.score>=125)
+  assert.ok(g.player.boost>=0.35)
+  assert.equal(g._city.bountiesCollected,1)
+  g._city.activeFare={distance:'near',groupSize:1,archetype:'thrill',wealth:'low',maxDamage:70,rescued:false}
+  g._city.brawlEvents=0
+  tickCity(g,1/60)
+  const beforeBrawl=g.fare.payoutPreview
+  recordBrawl(g)
+  tickCity(g,1/60)
+  assert.equal(g.fare.payoutPreview,beforeBrawl+40)
+})
+test('stage 01 road initializes takedown and near-miss counters',()=>{
+  const rg=make('road')
+  assert.equal(rg.takedowns,0)
+  assert.equal(rg.nearMisses,0)
+})
+

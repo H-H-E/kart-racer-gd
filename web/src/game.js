@@ -1,4 +1,4 @@
-import { initCity,tickCity,applyCrash } from './city.js'
+import { initCity,tickCity,applyCrash,damageRival,recordBrawl } from './city.js'
 import { initRoad,tickRoad } from './road.js'
 
 export const highway=g=>g.mode==='road'||g.mode==='daily'
@@ -11,7 +11,7 @@ export function create(config,mode,seed,settings,events){
   const player={x:config.roads.xs[Math.floor(config.roads.xs.length/2)],z:config.roads.zs[1],yaw:0,speed:0,turn:0,hp:100,boost:0,drifting:false,
     vehicle:settings.vehicle,kind:'player',color:0xffcc00,slip:0}
   const g={mode,seed,config,player,cars:[player],roads:config.roads,blocks:config.blocks,items:[],rng,
-    rivals:mode==='online'?0:settings.rivals,time:0,shift:1,remaining:180,total:0,cash:0,score:0,quota:0,input:{},...events}
+    rivals:mode==='online'?0:settings.rivals,time:0,shift:1,remaining:180,total:0,cash:0,score:0,quota:0,input:{},_progressionBanked:false,...events}
   if(highway(g)){initRoad(g);g.countdown=3}
   else if(mode!=='menu')initCity(g)
   return g
@@ -23,6 +23,7 @@ export function nextShift(g){
   g.cars=[g.player]
   g.items=[]
   g.rivals=Math.min(6,g.rivals+1)
+  g._progressionBanked=false
   initCity(g)
   Object.assign(g.player,{hp,armor,boost,radar,turn:0,slip:0})
 }
@@ -57,12 +58,39 @@ function fire(g,dt){
   const p=g.player
   p.reload=Math.max(0,(p.reload||0)-dt)
   if(!g.input.fire||p.reload||!p.weapon)return
+  if(p.weapon.type==='emp_shunt'){
+    const prog=g.config.progression||{}
+    const radius=prog.EmpShuntRadius||8.5
+    const dmg=prog.EmpShuntDamage||25
+    const stun=prog.EmpShuntStunSeconds||1.5
+    let hits=0
+    for(const c of [...g.cars]){
+      if(c===p||c.kind!=='rival')continue
+      const dx=c.x-p.x,dz=c.z-p.z,d=Math.hypot(dx,dz)
+      if(d>radius)continue
+      hits++
+      const nx=d>0.01?dx/d:1,nz=d>0.01?dz/d:0
+      c.x+=nx*3.5;c.z+=nz*3.5;c.speed=0
+      c.stunTimer=Math.max(c.stunTimer||0,stun)
+      if(c.ai)c.ai.boarding=0
+      damageRival(g,c,dmg,'player')
+    }
+    if(hits>0)recordBrawl(g)
+    p.reload=.5
+    if((p.weapon.ammo=(p.weapon.ammo??1)-1)<=0)p.weapon=null
+    g.notice(hits?'EMP Shunt!':'EMP Shunt','fire')
+    return
+  }
   const targets=g.cars.filter(c=>c!==p && c.kind!=='remote').map(c=>{
     const x=c.x-p.x,z=c.z-p.z
     return {c,d:Math.hypot(x,z),ahead:x*Math.sin(p.yaw)+z*Math.cos(p.yaw)}
   }).filter(t=>t.d<42 && t.ahead>t.d*.87).sort((a,b)=>a.d-b.d)
   const hit=targets[0]?.c
-  if(hit){hit.speed=0;hit.hp=Math.max(0,(hit.hp||100)-45)}
+  if(hit){
+    hit.speed=0
+    damageRival(g,hit,p.weapon.type==='rocket'?45:25,'player')
+    recordBrawl(g)
+  }
   p.reload=.5
   if((p.weapon.ammo=(p.weapon.ammo??1)-1)<=0)p.weapon=null
   g.notice(hit?'Rival hit':'Missed','fire')

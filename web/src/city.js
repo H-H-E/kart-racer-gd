@@ -202,9 +202,21 @@ function makeCustomer(g, pos) {
 }
 
 function computePayout(g, fare, panic, styleTip) {
-  const distance = fare.distance === 'far' ? 2 : fare.distance === 'moderate' ? 1 : 0
-  return {finalPayout:g.config.fare(distance,fare.groupSize,Math.floor(styleTip||0),panic,
-    fare.archetype==='vip',fare.archetype==='thrill')}
+  const distance = fare.distance === 'far' ? 2 : fare.distance === 'moderate' ? 1 : 0;
+  const brawlEvents = g?._city?.brawlEvents || 0;
+  const rescuedMult = fare.rescued ? (g?.config?.progression?.RescuedFareMultiplier || 1.25) : 1;
+  return {
+    finalPayout: g.config.fare(
+      distance,
+      fare.groupSize,
+      Math.floor(styleTip || 0),
+      panic,
+      fare.archetype === 'vip',
+      fare.archetype === 'thrill',
+      brawlEvents,
+      rescuedMult,
+    ),
+  };
 }
 
 function ensurePlayerCar(g) {
@@ -231,6 +243,10 @@ function makeRival(g, index) {
     vehicle: 0,
     kind: 'rival',
     color: palettes[index % palettes.length],
+    stunTimer: 0,
+    lastAttacker: null,
+    lastAttackTime: 0,
+    _ramCooldown: 0,
     ai: {
       state: 'seek_pickup', // seek_pickup | to_pickup | to_dropoff
       target: null,
@@ -302,7 +318,10 @@ function syncPickupItems(g) {
       x: p.pos.x, z: p.pos.z, kind: 'pickup_marker', active: true,
       pickupId: p.id, wealth: p.wealth, archetype: p.archetype, distance: p.distance,
       groupSize: p.groupSize, maxDamage: p.maxDamage, color: wealthColor(p.wealth),
-      label: `${archetypeLabel(p.archetype, p.groupSize)} ${p.distance.toUpperCase()}`,
+      rescued: !!p.rescued,
+      label: p.rescued
+        ? `★ RESCUED ${archetypeLabel(p.archetype, p.groupSize)}`
+        : `${archetypeLabel(p.archetype, p.groupSize)} ${p.distance.toUpperCase()}`,
     });
   }
   for (const [ownerId, d] of Object.entries(s.dropoffs)) {
@@ -367,6 +386,16 @@ function spawnCratesAndArcade(g) {
     s.arcade.push(item);
     g.items.push(item);
   }
+  const allIntersections = intersections(g);
+  const outerSource = allIntersections.filter(pt => Math.hypot(pt.x, pt.z) >= 90);
+  const fallbackSource = allIntersections.slice().sort((a, b) => Math.hypot(b.x, b.z) - Math.hypot(a.x, a.z));
+  const empPool = outerSource.length >= 4 ? outerSource.slice() : fallbackSource.slice(0, Math.max(4, fallbackSource.length));
+  for (let i = 0; i < 4 && empPool.length; i++) {
+    const p = empPool.splice(randInt(g, 0, empPool.length - 1), 1)[0];
+    const item = { x: p.x + randRange(g, -2, 2), z: p.z + randRange(g, -2, 2), kind: 'emp_shunt', active: true, amount: 1 };
+    s.arcade.push(item);
+    g.items.push(item);
+  }
 }
 
 function resetShiftState(g) {
@@ -379,11 +408,20 @@ function resetShiftState(g) {
   s.dropoffs = {};
   s.crates = [];
   s.arcade = [];
+  s.bounties = [];
   s.boarding = null;
   s.settle = null;
   s.activeFare = null;
   s.panic = 0;
   s.styleTip = 0;
+  s.brawlEvents = 0;
+  s.nearFares = 0;
+  s.modFares = 0;
+  s.farFares = 0;
+  s.cleanVips = 0;
+  s.bountiesCollected = 0;
+  s.rivalsWrecked = 0;
+  s.cratesBroken = 0;
   s.repair = { active: false, elapsed: 0, cost: 0 };
   s.lastShiftCash = 0;
   s.pickupSerial = s.pickupSerial || 0;
@@ -454,12 +492,21 @@ export function initCity(g) {
     dropoffs: {},
     crates: [],
     arcade: [],
+    bounties: [],
     pickupSerial: 0,
     boarding: null,
     settle: null,
     activeFare: null,
     panic: 0,
     styleTip: 0,
+    brawlEvents: 0,
+    nearFares: 0,
+    modFares: 0,
+    farFares: 0,
+    cleanVips: 0,
+    bountiesCollected: 0,
+    rivalsWrecked: 0,
+    cratesBroken: 0,
     repairShop: null,
     repair: { active: false, elapsed: 0, cost: 0 },
     lastShiftCash: 0,
@@ -581,6 +628,7 @@ function completeBoarding(g) {
   s.dropoffs.player = { pos: { x: destPos.x, z: destPos.z }, wealth: fare.wealth, owner: 'player' };
   ensurePlayerCar(g).passenger = { archetype: fare.archetype, groupSize: fare.groupSize };
   s.styleTip = 0;
+  s.brawlEvents = 0;
   s.panic = clamp(s.panic, 0, 100);
   g.notice(`Passenger aboard (${fare.archetype})`, 'boarding_complete');
   spawnPickupZones(g);
@@ -593,6 +641,7 @@ function clearPlayerFare(g) {
   s.dropoffs.player = null;
   s.settle = null;
   s.boarding = null;
+  s.brawlEvents = 0;
   const p = ensurePlayerCar(g);
   p.passenger = null;
   p.boardingProgress = 0;
@@ -603,6 +652,13 @@ function awardPlayerFare(g) {
   const s = g._city;
   if (!s.activeFare) return;
   const payout = computePayout(g, s.activeFare, s.panic, s.styleTip);
+  const dist = s.activeFare.distance;
+  if (dist === 'far') s.farFares = (s.farFares || 0) + 1;
+  else if (dist === 'moderate') s.modFares = (s.modFares || 0) + 1;
+  else s.nearFares = (s.nearFares || 0) + 1;
+  if (s.activeFare.archetype === 'vip' && (s.panic || 0) <= 0.05) {
+    s.cleanVips = (s.cleanVips || 0) + 1;
+  }
   g.score = (g.score || 0) + payout.finalPayout;
   g.cash = g.score;
   g.total = (g.total || 0) + payout.finalPayout;
@@ -833,14 +889,20 @@ function applyArcadePickup(g, it) {
       p.weapon = { type: pick(g, ['rocket', 'assault']), ammo: 6 };
       g.notice(`Weapon: ${p.weapon.type}`, 'pickup_item');
       break;
+    case 'emp_shunt':
+      p.weapon = { type: 'emp_shunt', ammo: 1 };
+      g.notice('EMP SHUNT ARMED', 'pickup_item');
+      break;
     default:
       g.notice('Pickup', 'pickup_item');
   }
 }
 
-function updateCratesAndArcade(g) {
+function updateCratesAndArcade(g, dt) {
   const s = g._city;
   const p = ensurePlayerCar(g);
+  const c = cfg(g);
+  const stepDt = Math.max(0, Number(dt) || 0);
   for (const crate of s.crates) {
     if (!crate.active) continue;
     const d = dist2(p.x, p.z, crate.x, crate.z);
@@ -848,6 +910,7 @@ function updateCratesAndArcade(g) {
     if (d < 2.8 && fast) {
       crate.active = false;
       crate.hp = 0;
+      s.cratesBroken = (s.cratesBroken || 0) + 1;
       g.score = (g.score || 0) + (crate.reward || 25);
       g.cash = g.score;
       g.total = (g.total || 0) + (crate.reward || 25);
@@ -859,6 +922,38 @@ function updateCratesAndArcade(g) {
     if (dist2(p.x, p.z, it.x, it.z) > 3.0) continue;
     it.active = false;
     applyArcadePickup(g, it);
+  }
+  const prog = g.config?.progression || {};
+  const bountyCash = prog.BountyCashReward || 125;
+  const bountyBoost = prog.BountyNitrousBoost || 0.35;
+  const bountyScrap = prog.BountyScrapReward || 25;
+  for (const b of (s.bounties || [])) {
+    if (!b.active) continue;
+    b.ttl -= stepDt;
+    if (b.ttl <= 0) {
+      b.active = false;
+      continue;
+    }
+    const dx = p.x - b.x;
+    const dz = p.z - b.z;
+    const d = Math.hypot(dx, dz);
+    if (d <= 5.5 && d > 0.01) {
+      const pull = Math.min(d, 14 * stepDt);
+      b.x += (dx / d) * pull;
+      b.z += (dz / d) * pull;
+    }
+    const cd = Math.hypot(p.x - b.x, p.z - b.z);
+    if (cd <= 4.5) {
+      b.active = false;
+      g.score = (g.score || 0) + bountyCash;
+      g.cash = g.score;
+      g.total = (g.total || 0) + bountyCash;
+      p.boost = Math.min(1, (p.boost || 0) + bountyBoost);
+      s.bountiesCollected = (s.bountiesCollected || 0) + 1;
+      g.notice(`Bounty +$${bountyCash} · +${bountyScrap} Scrap`, 'cash');
+      const quota = c.WinningCashTarget + ((Math.max(1, g.shift || 1) - 1) * c.EndlessQuotaStep);
+      if (g.mode !== 'online' && g.score >= quota) completeShift(g);
+    }
   }
 }
 
@@ -974,19 +1069,97 @@ function rivalInteract(g, r, dt) {
   }
 }
 
+export function recordBrawl(g) {
+  if (!g?._city?.activeFare) return;
+  const maxBrawl = g.config?.progression?.ThrillBrawlMaxEvents || 5;
+  g._city.brawlEvents = Math.min(maxBrawl, (g._city.brawlEvents || 0) + 1);
+}
+
+export function damageRival(g, r, amount, attacker) {
+  if (!r) return;
+  if (!g?._city || r.kind !== 'rival') {
+    r.hp = Math.max(0, (r.hp ?? 100) - amount);
+    return;
+  }
+  const s = g._city;
+  r.lastAttacker = attacker ?? null;
+  r.lastAttackTime = g.time || 0;
+  r.hp = Math.max(0, (r.hp ?? 100) - amount);
+  if (r.hp <= 0) {
+    const wreckX = r.x;
+    const wreckZ = r.z;
+    const stolenFare = r.ai?.fare || null;
+    const bounty = { kind: 'bounty', x: wreckX, z: wreckZ, active: true, ttl: 15 };
+    s.bounties.push(bounty);
+    g.items.push(bounty);
+    if (stolenFare) {
+      s.pickups.push({
+        id: ++s.pickupSerial,
+        pos: { x: wreckX + 2.5, z: wreckZ + 2.5 },
+        active: true,
+        wealth: stolenFare.wealth === 'low' ? 'medium' : stolenFare.wealth,
+        archetype: stolenFare.archetype,
+        distance: stolenFare.distance,
+        groupSize: stolenFare.groupSize,
+        maxDamage: stolenFare.maxDamage,
+        loadTime: 0.8,
+        rescued: true,
+      });
+      syncPickupItems(g);
+    }
+    const spawnSlot = Math.max(1, s.rivals().indexOf(r) + 1);
+    const spawn = pickSpawnIntersection(g, spawnSlot);
+    r.x = spawn.x;
+    r.z = spawn.z;
+    r.hp = 100;
+    r.speed = 0;
+    r.stunTimer = 4.0;
+    if (r.ai) {
+      r.ai.fare = null;
+      r.ai.boarding = 0;
+      r.ai.settle = 0;
+      r.ai.state = 'seek_pickup';
+      r.ai.pickupId = null;
+      r.ai.target = null;
+      r.ai.route = [];
+      r.ai.routeIndex = 0;
+    }
+    s.rivalsWrecked = (s.rivalsWrecked || 0) + 1;
+    recordBrawl(g);
+    g.notice('RIVAL WRECKED! BOUNTY DROPPED', 'crash');
+  }
+}
+
 function updateRivals(g, dt) {
   const s = g._city;
   const rivals = s.rivals();
   for (const r of rivals) {
+    r._ramCooldown = Math.max(0, (r._ramCooldown || 0) - dt);
+    if ((r.stunTimer || 0) > 0) {
+      r.stunTimer = Math.max(0, r.stunTimer - dt);
+      r.speed = (r.speed || 0) * Math.max(0, 1 - 5 * dt);
+      continue;
+    }
     rivalThink(g, r);
     rivalDrive(g, r, dt);
     rivalInteract(g, r, dt);
   }
 
-  // Rival-vs-player collision (simple circle push + panic/damage).
+  // Rival-vs-player collision (simple circle push + ram/panic/damage).
   const p = ensurePlayerCar(g);
   for (const r of rivals) {
-    const d = dist2(p.x, p.z, r.x, r.z);
+    let d = dist2(p.x, p.z, r.x, r.z);
+    if (
+      d < 2.8 &&
+      Math.abs(p.speed || 0) > 14 &&
+      (p.boosting || (p.boost > 0 && g.input?.boost) || p.drifting) &&
+      !(r._ramCooldown > 0)
+    ) {
+      r._ramCooldown = 0.75;
+      damageRival(g, r, 30, 'player');
+      recordBrawl(g);
+      d = dist2(p.x, p.z, r.x, r.z);
+    }
     const minD = 2.1;
     if (d > 0.0001 && d < minD) {
       const nx = (p.x - r.x) / d;
@@ -1055,4 +1228,4 @@ export function tickCity(g, dt) {
   syncDerived(g);
 }
 
-export default { initCity, tickCity, applyCrash };
+export default { initCity, tickCity, applyCrash, damageRival, recordBrawl };
