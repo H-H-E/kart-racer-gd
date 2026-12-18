@@ -92,6 +92,13 @@ public partial class GameManager : Node
         int slot = 0;
         foreach (int id in GetRegisteredPlayerIds())
         {
+            if (_playerStates.TryGetValue(id, out var st))
+            {
+                st.AutoFlareAvailable = st.ActiveSkills.Contains("auto_flare");
+                st.PitRerolls = 0;
+                st.TrunkFares.Clear();
+            }
+
             Kart kart = GetKart(id);
             if (GodotObject.IsInstanceValid(kart))
             {
@@ -151,6 +158,12 @@ public partial class GameManager : Node
             localKart.EnsureLocalPlayerFeatures();
             localKart.ConfigureIdentityGlow(new Color(0.0f, 0.86f, 1.0f));
             localKart.ResetForRun(GetSpawnTransform(0));
+
+            var records = RunRecordManager.Load();
+            int masteryXp = records.CabMasteryXp[Mathf.Clamp(localKart.VehicleOption, 0, CabPerkRules.VehicleCount - 1)];
+            int masteryLevel = CabPerkRules.ComputeMasteryLevel(masteryXp);
+            if (CabPerkRules.GrantsStartingNitrous(masteryLevel))
+                TryGrantNitrous(1, 1, 3);
         }
 
         int aiCount = Mathf.Clamp(SoloAiCount, 0, 6);
@@ -606,6 +619,9 @@ public partial class GameManager : Node
             targetKart.RecordAttacker(attackerPeerId);
 
         int effectiveDamage = state.HasArmorPlating ? Mathf.Max(1, Mathf.RoundToInt(damage * 0.75f)) : damage;
+        if (effectiveDamage > 0)
+            RecordCrashForSurge(id);
+
         state.Health = Mathf.Max(0, state.Health - effectiveDamage);
         SyncPlayerState(id, state.Score, state.Money, state.Health);
 
@@ -633,6 +649,7 @@ public partial class GameManager : Node
 
     public void NotifyBailout(int id)
     {
+        ResetSurgeOnBailout(id);
         if (_playerStates.TryGetValue(id, out var state))
         {
             SyncPlayerState(id, state.Score, state.Money, state.Health);
@@ -649,14 +666,44 @@ public partial class GameManager : Node
         int brawlEvents = kart.ConsumeBrawlEvents();
         float rescuedMult = passenger.RescuedMultiplier > 0.0f ? passenger.RescuedMultiplier : 1.0f;
 
-        var (scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout) = FareRules.Calculate(
-            (int)passenger.Distance, passenger.GroupSize, kart.ConsumeStyleTip(), kart.PanicMeter,
-            passenger.Archetype == CustomerArchetype.VIP, passenger.Archetype == CustomerArchetype.ThrillSeeker,
-            brawlEvents, rescuedMult);
+        PlayerState state = _playerStates.GetValueOrDefault(id);
+        int vehicleOption = kart.VehicleOption;
+        var records = RunRecordManager.Load();
+        int masteryXp = records.CabMasteryXp[Mathf.Clamp(vehicleOption, 0, CabPerkRules.VehicleCount - 1)];
+        int masteryLevel = CabPerkRules.ComputeMasteryLevel(masteryXp);
+
+        float masteryMult = 1.0f + CabPerkRules.MasteryPayoutBonus(masteryLevel);
+        float surgeMult = GetSurgeMultiplier(id);
+        float hustleMult = kart.HasMeterHustleActive ? 1.15f : 1.0f;
+        float baseMult = hustleMult * surgeMult * masteryMult;
+        float thrillTipMult = vehicleOption == 2 ? 2.5f : 2.0f;
+        float vipCleanMult = vehicleOption == 4 ? 1.25f : 1.0f;
+        float battleScarredRate = CabPerkRules.ComputeBattleScarredTipBonus(vehicleOption, state?.Health ?? 100);
+
+        var (scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout) = FareRules.CalculateWithModifiers(
+            (int)passenger.Distance,
+            passenger.GroupSize,
+            kart.ConsumeStyleTip(),
+            kart.PanicMeter,
+            passenger.Archetype == CustomerArchetype.VIP,
+            passenger.Archetype == CustomerArchetype.ThrillSeeker,
+            brawlEvents,
+            rescuedMult,
+            baseMult,
+            thrillTipMult,
+            vipCleanMult,
+            battleScarredRate);
         FarePayoutBreakdown breakdown = new(scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout);
 
-        if (_playerStates.TryGetValue(id, out var state))
+        if (state != null)
         {
+            if (state.ActiveSkills.Contains("surge_meter") && !state.FareCrashed && kart.PanicMeter < 25.0f)
+                state.SurgeStreak = Mathf.Min(3, state.SurgeStreak + 1);
+            else if (state.ActiveSkills.Contains("surge_meter"))
+                state.SurgeStreak = 0;
+
+            state.FareCrashed = false;
+            state.LastDropoffMs = Time.GetTicksMsec();
             state.Money += finalPayout;
             state.Score += finalPayout;
             SyncPlayerState(id, state.Score, state.Money, state.Health);
@@ -676,16 +723,24 @@ public partial class GameManager : Node
         public int Score;
         public int Money;
         public int Health = 100;
-        public bool HasArmorPlating;
+        public readonly HashSet<string> ActiveSkills = new(System.StringComparer.Ordinal);
+        public bool HasArmorPlating => ActiveSkills.Contains("armor_plating");
+        public bool HasFareRadar => ActiveSkills.Contains("fare_radar");
         public int NitrousCharges;
-        public bool HasFareRadar;
         public Weapon CurrentWeapon;
+        public int SurgeStreak;
+        public bool FareCrashed;
+        public bool AutoFlareAvailable;
+        public float DriftCapacitorSeconds;
+        public readonly Queue<CustomerData> TrunkFares = new();
+        public ulong LastDropoffMs;
+        public int PitRerolls;
     }
 
     /// <summary>
     /// Publishes a player's replicated state. Callers pass the score/money/health they just
     /// changed; the rest is read from the stored state so clients also receive armor,
-    /// nitrous, fare radar, and the equipped weapon. Without a peer this applies locally.
+    /// nitrous, fare radar, active skills, and the equipped weapon. Without a peer this applies locally.
     /// </summary>
     public void SyncPlayerState(int id, int score, int money, int health)
     {
@@ -695,6 +750,7 @@ public partial class GameManager : Node
         int weaponClass = state.CurrentWeapon != null ? (int)state.CurrentWeapon.Class : -1;
         int weaponAmmo = state.CurrentWeapon?.Ammo ?? 0;
         string weaponId = state.CurrentWeapon?.WeaponId ?? "";
+        string activeSkillsCsv = string.Join(",", state.ActiveSkills);
 
         // Only the authority publishes. A client applying its own copy would otherwise
         // attempt an authority-mode RPC, which Godot rejects.
@@ -702,17 +758,17 @@ public partial class GameManager : Node
         if (isAuthority && Multiplayer.HasMultiplayerPeer())
         {
             Rpc(nameof(SyncPlayerStateRpc), id, score, money, health,
-                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId);
+                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId, activeSkillsCsv);
         }
         else
         {
             SyncPlayerStateRpc(id, score, money, health,
-                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId);
+                state.HasArmorPlating, state.NitrousCharges, state.HasFareRadar, weaponClass, weaponAmmo, weaponId, activeSkillsCsv);
         }
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = true)]
-    private void SyncPlayerStateRpc(int id, int score, int money, int health, bool armor, int nitrous, bool radar, int weaponClass, int weaponAmmo, string weaponId)
+    private void SyncPlayerStateRpc(int id, int score, int money, int health, bool armor, int nitrous, bool radar, int weaponClass, int weaponAmmo, string weaponId, string activeSkillsCsv)
     {
         if (!_playerStates.ContainsKey(id))
             _playerStates[id] = new PlayerState();
@@ -721,9 +777,15 @@ public partial class GameManager : Node
         state.Score = score;
         state.Money = money;
         state.Health = health;
-        state.HasArmorPlating = armor;
+        state.ActiveSkills.Clear();
+        if (!string.IsNullOrWhiteSpace(activeSkillsCsv))
+        {
+            foreach (string rawSkill in activeSkillsCsv.Split(',', System.StringSplitOptions.RemoveEmptyEntries | System.StringSplitOptions.TrimEntries))
+                state.ActiveSkills.Add(rawSkill);
+        }
+        if (armor) state.ActiveSkills.Add("armor_plating");
+        if (radar) state.ActiveSkills.Add("fare_radar");
         state.NitrousCharges = nitrous;
-        state.HasFareRadar = radar;
         state.CurrentWeapon = weaponClass < 0 ? null : new Weapon { Class = (WeaponClass)weaponClass, Ammo = weaponAmmo, WeaponId = weaponId ?? "" };
     }
 
@@ -787,29 +849,157 @@ public partial class GameManager : Node
         return false;
     }
 
-    public bool TryPurchaseArmor(int id, int cost)
+    public bool HasSkill(int id, string skillId)
+        => !string.IsNullOrEmpty(skillId) && _playerStates.TryGetValue(id, out var state) && state.ActiveSkills.Contains(skillId);
+
+    public string[] GetActiveSkills(int id)
     {
-        if (_playerStates.TryGetValue(id, out var state) && !state.HasArmorPlating && state.Money >= cost)
+        if (!_playerStates.TryGetValue(id, out var state) || state.ActiveSkills.Count == 0)
+            return System.Array.Empty<string>();
+        var list = new string[state.ActiveSkills.Count];
+        state.ActiveSkills.CopyTo(list);
+        System.Array.Sort(list, System.StringComparer.Ordinal);
+        return list;
+    }
+
+    public int GetPassiveSkillCount(int id)
+    {
+        if (!_playerStates.TryGetValue(id, out var state))
+            return 0;
+        int count = 0;
+        foreach (string skill in state.ActiveSkills)
         {
+            if (SkillCatalog.IsPassive(skill))
+                count++;
+        }
+        return count;
+    }
+
+    public float GetSurgeMultiplier(int id)
+    {
+        if (!_playerStates.TryGetValue(id, out var state) || !state.ActiveSkills.Contains("surge_meter"))
+            return 1.0f;
+        return SkillCatalog.SurgeMultiplier(state.SurgeStreak);
+    }
+
+    public int GetPitRerollCount(int id) => _playerStates.TryGetValue(id, out var state) ? state.PitRerolls : 0;
+
+    public bool TryPurchaseSkill(int id, string skillId, int costOverride = -1)
+    {
+        var def = SkillCatalog.Find(skillId);
+        if (def == null || !_playerStates.TryGetValue(id, out var state))
+            return false;
+
+        int cost = costOverride >= 0 ? costOverride : def.Value.Cost;
+        if (state.Money < cost)
+            return false;
+
+        if (def.Value.Id == "nitrous_pack")
+        {
+            if (state.NitrousCharges >= 3)
+                return false;
             state.Money -= cost;
-            state.HasArmorPlating = true;
-            SyncPlayerState(id, state.Score, state.Money, state.Health);
+            state.NitrousCharges = Mathf.Min(3, state.NitrousCharges + 3);
+        }
+        else
+        {
+            if (state.ActiveSkills.Contains(def.Value.Id))
+                return false;
+            if (GetPassiveSkillCount(id) >= SkillCatalog.MaxPassiveSkillsPerRun)
+                return false;
+            state.Money -= cost;
+            state.ActiveSkills.Add(def.Value.Id);
+            if (def.Value.Id == "auto_flare")
+                state.AutoFlareAvailable = true;
+        }
+
+        RunRecordManager.RecordSkillDraftPurchased();
+        SyncPlayerState(id, state.Score, state.Money, state.Health);
+        return true;
+    }
+
+    public bool TryRerollPitStop(int id)
+    {
+        if (!_playerStates.TryGetValue(id, out var state) || state.Money < SkillCatalog.RerollCost)
+            return false;
+
+        state.Money -= SkillCatalog.RerollCost;
+        state.PitRerolls++;
+        SyncPlayerState(id, state.Score, state.Money, state.Health);
+        return true;
+    }
+
+    public bool TryConsumeAutoFlare(int id)
+    {
+        if (_playerStates.TryGetValue(id, out var state) && state.ActiveSkills.Contains("auto_flare") && state.AutoFlareAvailable)
+        {
+            state.AutoFlareAvailable = false;
             return true;
         }
         return false;
     }
 
-    public bool TryPurchaseNitrous(int id, int cost)
+    public bool CanQueueTrunkFare(int id)
+        => _playerStates.TryGetValue(id, out var state) && state.ActiveSkills.Contains("double_fare_rig") && state.TrunkFares.Count == 0;
+
+    public int GetTrunkFareCount(int id)
+        => _playerStates.TryGetValue(id, out var state) ? state.TrunkFares.Count : 0;
+
+    public bool TryQueueTrunkFare(int id, CustomerData fare)
     {
-        if (_playerStates.TryGetValue(id, out var state) && state.NitrousCharges < 3 && state.Money >= cost)
+        if (!CanQueueTrunkFare(id))
+            return false;
+        _playerStates[id].TrunkFares.Enqueue(fare);
+        return true;
+    }
+
+    public bool TryDequeueTrunkFare(int id, out CustomerData fare)
+    {
+        if (_playerStates.TryGetValue(id, out var state) && state.TrunkFares.Count > 0)
         {
-            state.Money -= cost;
-            state.NitrousCharges += 3;
-            SyncPlayerState(id, state.Score, state.Money, state.Health);
+            fare = state.TrunkFares.Dequeue();
             return true;
+        }
+        fare = default;
+        return false;
+    }
+
+    public void RecordCrashForSurge(int id)
+    {
+        if (_playerStates.TryGetValue(id, out var state))
+        {
+            state.FareCrashed = true;
+            state.SurgeStreak = 0;
+        }
+    }
+
+    public void ResetSurgeOnBailout(int id)
+    {
+        if (_playerStates.TryGetValue(id, out var state))
+        {
+            state.SurgeStreak = 0;
+            state.FareCrashed = true;
+        }
+    }
+
+    public bool ConsumeMeterHustleBonus(int id)
+    {
+        Kart kart = _playerKarts.GetValueOrDefault(id);
+        if (kart == null || kart.VehicleOption != 0)
+            return false;
+
+        if (_playerStates.TryGetValue(id, out var state) && state.LastDropoffMs > 0)
+        {
+            ulong elapsed = Time.GetTicksMsec() - state.LastDropoffMs;
+            state.LastDropoffMs = 0;
+            return elapsed <= 15000;
         }
         return false;
     }
+
+    public bool TryPurchaseArmor(int id, int cost) => TryPurchaseSkill(id, "armor_plating", cost);
+    public bool TryPurchaseNitrous(int id, int cost) => TryPurchaseSkill(id, "nitrous_pack", cost);
+    public bool TryPurchaseRadar(int id, int cost) => TryPurchaseSkill(id, "fare_radar", cost);
 
     public bool TryGrantNitrous(int id, int amount, int maxCharges = 3)
     {
@@ -825,21 +1015,9 @@ public partial class GameManager : Node
         return true;
     }
 
-    public bool TryPurchaseRadar(int id, int cost)
-    {
-        if (_playerStates.TryGetValue(id, out var state) && !state.HasFareRadar && state.Money >= cost)
-        {
-            state.Money -= cost;
-            state.HasFareRadar = true;
-            SyncPlayerState(id, state.Score, state.Money, state.Health);
-            return true;
-        }
-        return false;
-    }
-
-    public bool HasArmorPlating(int id) => _playerStates.TryGetValue(id, out var state) && state.HasArmorPlating;
+    public bool HasArmorPlating(int id) => HasSkill(id, "armor_plating");
     public int GetNitrousCharges(int id) => _playerStates.TryGetValue(id, out var state) ? state.NitrousCharges : 0;
-    public bool HasFareRadar(int id) => _playerStates.TryGetValue(id, out var state) && state.HasFareRadar;
+    public bool HasFareRadar(int id) => HasSkill(id, "fare_radar");
 
     public bool TryUseNitrousCharge(int id)
     {

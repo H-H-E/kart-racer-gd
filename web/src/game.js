@@ -8,24 +8,41 @@ const approach=(x,y,d)=>x+clamp(y-x,-d,d)
 export function create(config,mode,seed,settings,events){
   let state=seed>>>0
   const rng=()=>((state=Math.imul(1664525,state)+1013904223>>>0)/4294967296)
+  const masteryLevel=Math.max(1,settings.masteryLevel||1)
   const player={x:config.roads.xs[Math.floor(config.roads.xs.length/2)],z:config.roads.zs[1],yaw:0,speed:0,turn:0,hp:100,boost:0,drifting:false,
-    vehicle:settings.vehicle,kind:'player',color:0xffcc00,slip:0}
+    vehicle:settings.vehicle,kind:'player',color:0xffcc00,slip:0,
+    skills:[],surgeStreak:0,fareCrashed:false,autoFlare:false,trunkFares:[],lastDropoffTime:-1e9,
+    slipstreamTimer:0,slipstreamGrace:0,masteryLevel,_capSec:0,_nearMissCd:0}
   const g={mode,seed,config,player,cars:[player],roads:config.roads,blocks:config.blocks,items:[],rng,
     rivals:mode==='online'?0:settings.rivals,time:0,shift:1,remaining:180,total:0,cash:0,score:0,quota:0,input:{},_progressionBanked:false,...events}
   if(highway(g)){initRoad(g);g.countdown=3}
-  else if(mode!=='menu')initCity(g)
+  else if(mode!=='menu'){
+    initCity(g)
+    if(masteryLevel>=4)g.player.boost=Math.min(1,g.player.boost+.35)
+  }
   return g
 }
 
 export function nextShift(g){
-  const {hp,armor,boost,radar}=g.player
+  const {hp,armor,boost,radar,skills,surgeStreak,weapon,masteryLevel}=g.player
   g.shift++
   g.cars=[g.player]
   g.items=[]
   g.rivals=Math.min(6,g.rivals+1)
   g._progressionBanked=false
   initCity(g)
-  Object.assign(g.player,{hp,armor,boost,radar,turn:0,slip:0})
+  const keptSkills=Array.isArray(skills)?[...skills]:[]
+  Object.assign(g.player,{
+    hp,armor,boost,radar,turn:0,slip:0,
+    skills:keptSkills,surgeStreak:surgeStreak||0,fareCrashed:false,
+    autoFlare:keptSkills.includes('auto_flare'),trunkFares:[],weapon:weapon?{...weapon}:null,
+    slipstreamTimer:0,slipstreamGrace:0,masteryLevel:masteryLevel||1,_capSec:0,_nearMissCd:0
+  })
+  if(g._city){
+    g._city.rerolls=0
+    g._city.hasRadar=!!radar||keptSkills.includes('fare_radar')
+    g._city.hasArmor=!!armor||keptSkills.includes('armor_plating')
+  }
 }
 
 export function reset(g){
@@ -43,8 +60,11 @@ function collision(g,x,z,dt){
   p.cooldown=Math.max(0,(p.cooldown||0)-dt)
   for(const b of g.blocks){
     if(Math.abs(p.x-b.x)>b.w*.5+1.04||Math.abs(p.z-b.z)>b.d*.5+1.04)continue
-    if(!p.cooldown && Math.abs(p.speed)>4){
-      applyCrash(g,Math.abs(p.speed)/10)
+    const speed=Math.abs(p.speed)
+    if(!p.cooldown && speed>4){
+      const sev=speed/10
+      const glance=(p.vehicle===1 && sev<1.3) || (p.slipstreamGrace||0)>0
+      if(!glance)applyCrash(g,sev)
       p.cooldown=.8
     }
     if(Math.abs(x-b.x)>b.w*.5+1.04)p.x=x
@@ -58,6 +78,7 @@ function fire(g,dt){
   const p=g.player
   p.reload=Math.max(0,(p.reload||0)-dt)
   if(!g.input.fire||p.reload||!p.weapon)return
+  const reloadDelay=p.skills?.includes('overclocked_ordnance')?.32:.5
   if(p.weapon.type==='emp_shunt'){
     const prog=g.config.progression||{}
     const radius=prog.EmpShuntRadius||8.5
@@ -76,7 +97,7 @@ function fire(g,dt){
       damageRival(g,c,dmg,'player')
     }
     if(hits>0)recordBrawl(g)
-    p.reload=.5
+    p.reload=reloadDelay
     if((p.weapon.ammo=(p.weapon.ammo??1)-1)<=0)p.weapon=null
     g.notice(hits?'EMP Shunt!':'EMP Shunt','fire')
     return
@@ -91,7 +112,7 @@ function fire(g,dt){
     damageRival(g,hit,p.weapon.type==='rocket'?45:25,'player')
     recordBrawl(g)
   }
-  p.reload=.5
+  p.reload=reloadDelay
   if((p.weapon.ammo=(p.weapon.ammo??1)-1)<=0)p.weapon=null
   g.notice(hit?'Rival hit':'Missed','fire')
 }
@@ -105,6 +126,22 @@ export function tick(g,dt,forces){
     if(Math.ceil(g.countdown)!==count)g.notice(count===1?'GO!':'',count===1?'go':'countdown')
     return
   }
+  p.slipstreamTimer=Math.max(0,(p.slipstreamTimer||0)-dt)
+  p.slipstreamGrace=Math.max(0,(p.slipstreamGrace||0)-dt)
+  p._nearMissCd=Math.max(0,(p._nearMissCd||0)-dt)
+  if(!road && p.vehicle===3 && p._nearMissCd<=0 && Math.abs(p.speed)>=14){
+    for(const c of g.cars){
+      if(c===p)continue
+      const d=Math.hypot(c.x-p.x,c.z-p.z)
+      if(d>=1.6 && d<=2.4){
+        p._nearMissCd=1
+        p.slipstreamTimer=2
+        p.slipstreamGrace=.75
+        g.notice('Slipstream +18%','boost')
+        break
+      }
+    }
+  }
   const x=p.x,z=p.z
   const gas=road && i.gas>=0?1:i.gas
   const braking=gas*p.speed<0 && Math.abs(p.speed)>1
@@ -112,18 +149,27 @@ export function tick(g,dt,forces){
   if(boost && !p.boosting)g.notice('Nitrous','boost')
   p.boosting=g.isBoosting=boost
   if(boost)p.boost=Math.max(0,p.boost-dt*r.BoostConsumePerSecond)
-  const top=road?g.speedLimit||r.OpeningSpeed:car.MaxSpeed
+  const top=(road?g.speedLimit||r.OpeningSpeed:car.MaxSpeed)*(p.slipstreamTimer>0?1.18:1)
   const accel=braking?k.BrakeForce:gas>0?car.Acceleration:k.ReverseAcceleration
   const limit=gas<0?k.MaxReverseSpeed:top*(boost?r.BoostSpeedFactor:1)
   p.speed+=dt*(forces.Drive(p.speed,gas,limit,accel*(boost?r.BoostAccelerationFactor:1),k.SpeedLimitApproachRange,braking)-p.speed*k.RollingDrag)
   if(road)p.speed=Math.max(7,p.speed)
   const drift=i.drift && Math.abs(i.steer)>k.DriftSteeringThreshold && p.speed>k.MinDriftSpeed
   if(!drift && p.drifting && p.charge>.14){
-    p.speed+=p.charge*k.DriftExitAcceleration
-    p.boost=Math.min(1,p.boost+p.charge*.32)
+    const exitScale=p.vehicle===2?1.2:1
+    p.speed+=p.charge*k.DriftExitAcceleration*exitScale
+    p.boost=Math.min(1,p.boost+p.charge*.32+(p.vehicle===2?.25:0))
     g.notice('Drift boost','boost')
   }
   p.drifting=drift
+  if(!road && drift && p.skills?.includes('drift_capacitor')){
+    p._capSec=(p._capSec||0)+dt
+    if(p._capSec>=4){
+      p._capSec-=4
+      p.boost=Math.min(1,p.boost+.35)
+      g.notice('Capacitor +Boost','boost')
+    }
+  }else if(!drift)p._capSec=0
   p.charge=drift?Math.min(1,(p.charge||0)+dt*car.DriftChargeMultiplier/k.DriftMaxChargeTime):0
   if(i.drift&&!drift&&!road)p.speed=approach(p.speed,0,dt*58)
   const target=forces.Yaw(i.steer,Math.abs(p.speed),k.MinSteeringSpeed,top,k.HighSpeedSteeringRetention,car.SteeringSpeed,drift?1:0,k.DriftSteeringBoost,p.speed<-.5)

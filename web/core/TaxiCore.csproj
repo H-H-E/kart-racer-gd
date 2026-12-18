@@ -14,5 +14,7 @@
     <Compile Include="../../modes/DriveForces.cs" />
     <Compile Include="../../modes/FareRules.cs" />
     <Compile Include="../../modes/ProgressionRules.cs" />
+    <Compile Include="../../modes/SkillCatalog.cs" />
+    <Compile Include="../../modes/CabPerkRules.cs" />
   </ItemGroup>
 </Project>

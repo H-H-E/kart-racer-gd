@@ -738,10 +738,19 @@ public partial class TaxiMode : Node3D
         GD.Print($"TaxiMode: Peer {peerId} boarded passenger group of {customer.GroupSize}. Destination selected at {dest}");
 
         // Cleanup destroyed zones and spawn a new one to maintain the pool
+        RefillPickupZones();
+    }
+
+    public void RefillPickupZones()
+    {
+        if (!Multiplayer.IsServer() || _phase != MatchPhase.Active)
+            return;
+
         _activeZones.RemoveAll(z => !IsInstanceValid(z) || z.IsQueuedForDeletion());
         while (_activeZones.Count < MaxActiveCustomers)
         {
-            if (!SpawnSinglePickupZone()) break;
+            if (!SpawnSinglePickupZone())
+                break;
         }
     }
 
@@ -927,14 +936,14 @@ public partial class TaxiMode : Node3D
             if (settled >= DropoffSettleDuration)
             {
                 GameManager.Instance.AwardFarePayout(peerId);
-                ClearActiveFare(peerId);
+                ClearActiveFare(peerId, promoteTrunk: true);
             }
         }
     }
 
     public float GetDropoffSettleProgress(int peerId) => Mathf.Clamp(_dropoffSettleSeconds.GetValueOrDefault(peerId) / DropoffSettleDuration, 0.0f, 1.0f);
 
-    public void ClearActiveFare(int peerId)
+    public void ClearActiveFare(int peerId, bool promoteTrunk = false)
     {
         if (!Multiplayer.IsServer())
             return;
@@ -956,6 +965,12 @@ public partial class TaxiMode : Node3D
         {
             kart.ClearPassenger();
             kart.SetBoardingProgress(0.0f);
+            if (promoteTrunk && _phase == MatchPhase.Active && (GameManager.Instance?.TryDequeueTrunkFare(peerId, out var trunkFare) ?? false))
+            {
+                kart.BoardPassenger(trunkFare);
+                OnPassengerBoarded(peerId, trunkFare);
+                kart.TriggerSpeechBubble("TRUNK FARE ACTIVE!");
+            }
         }
     }
 
@@ -989,6 +1004,8 @@ public partial class TaxiMode : Node3D
     private int _clearedShiftsRun;
     private int _recordsFaresBanked;
     private int _recordsTipsBanked;
+    private int _scannerBonusScrapRun;
+    private int _bankedScannerScrap;
 
     private void ResetRunTelemetry()
     {
@@ -1002,6 +1019,7 @@ public partial class TaxiMode : Node3D
         _rivalsWreckedRun = 0;
         _cratesBrokenRun = 0;
         _clearedShiftsRun = 0;
+        _scannerBonusScrapRun = 0;
         _bankedNearFares = 0;
         _bankedModFares = 0;
         _bankedFarFares = 0;
@@ -1010,6 +1028,7 @@ public partial class TaxiMode : Node3D
         _bankedBounties = 0;
         _bankedCrates = 0;
         _bankedRivalsWrecked = 0;
+        _bankedScannerScrap = 0;
         _recordsFaresBanked = 0;
         _recordsTipsBanked = 0;
         LastProgressionSummary = default;
@@ -1033,12 +1052,17 @@ public partial class TaxiMode : Node3D
         _highestSingleFareRun = Math.Max(_highestSingleFareRun, breakdown.FinalPayout);
     }
 
-    public void RecordBountyCollected(int peerId)
+    public void RecordBountyCollected(int peerId, bool hasScanner = false)
     {
         if (!Multiplayer.IsServer() || peerId != 1)
             return;
 
         _bountiesCollectedRun++;
+        if (hasScanner)
+        {
+            int bonus = Math.Max(0, Mathf.RoundToInt(ProgressionRules.BountyScrapReward * 1.5f) - ProgressionRules.BountyScrapReward);
+            _scannerBonusScrapRun += bonus;
+        }
     }
 
     public void OnRivalWrecked(int rivalPeerId, int attackerPeerId, Vector3 wreckPos, GameManager.CustomerData? stolenPassenger)
@@ -1121,15 +1145,17 @@ public partial class TaxiMode : Node3D
         int dBounties = Math.Max(0, _bountiesCollectedRun - _bankedBounties);
         int dCrates = Math.Max(0, _cratesBrokenRun - _bankedCrates);
         int dRivals = Math.Max(0, _rivalsWreckedRun - _bankedRivalsWrecked);
+        int dScannerScrap = Math.Max(0, _scannerBonusScrapRun - _bankedScannerScrap);
         int shiftStart = _bankedClearedShifts + 1;
         int shiftEnd = _clearedShiftsRun;
 
         int xp = ProgressionRules.ComputeCityRunXp(dNear, dMod, dFar, dCleanVip, shiftStart, shiftEnd, dBounties, dCrates);
-        int scrap = ProgressionRules.ComputeCityRunScrap(shiftStart, shiftEnd, dBounties, dCrates);
+        int scrap = ProgressionRules.ComputeCityRunScrap(shiftStart, shiftEnd, dBounties, dCrates) + dScannerScrap;
 
         if (xp > 0 || scrap > 0 || dRivals > 0)
         {
-            RunRecordManager.AwardProgression(xp, scrap, dRivals, 0, out var summary);
+            int vehicleOption = GameManager.Instance?.GetKart(1)?.VehicleOption ?? -1;
+            RunRecordManager.AwardProgression(xp, scrap, dRivals, 0, vehicleOption, out var summary);
             LastProgressionSummary = summary;
         }
         else if (LastProgressionSummary.NewRank == 0)
@@ -1145,6 +1171,7 @@ public partial class TaxiMode : Node3D
         _bankedBounties = _bountiesCollectedRun;
         _bankedCrates = _cratesBrokenRun;
         _bankedRivalsWrecked = _rivalsWreckedRun;
+        _bankedScannerScrap = _scannerBonusScrapRun;
         _bankedClearedShifts = _clearedShiftsRun;
     }
 

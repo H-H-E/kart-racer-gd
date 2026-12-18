@@ -157,17 +157,24 @@ public partial class BountyCrate : Area3D
 
         _collected = true;
         int peerId = kart.OwnerPeerId;
+        bool hasScanner = GameManager.Instance?.HasSkill(peerId, "bounty_scanner") ?? false;
+        int cashReward = hasScanner
+            ? Mathf.RoundToInt(ProgressionRules.BountyCashReward * 1.5f)
+            : ProgressionRules.BountyCashReward;
+        int scrapReward = hasScanner
+            ? Mathf.RoundToInt(ProgressionRules.BountyScrapReward * 1.5f)
+            : ProgressionRules.BountyScrapReward;
 
-        GameManager.Instance?.AwardPayout(peerId, ProgressionRules.BountyCashReward);
-        TaxiMode.Instance?.AddCashScore(peerId, ProgressionRules.BountyCashReward);
+        GameManager.Instance?.AwardPayout(peerId, cashReward);
+        TaxiMode.Instance?.AddCashScore(peerId, cashReward);
         GameManager.Instance?.TryGrantNitrous(peerId, 1, 3);
-        TaxiMode.Instance?.RecordBountyCollected(peerId);
+        TaxiMode.Instance?.RecordBountyCollected(peerId, hasScanner);
 
         if (kart.IsLocalPlayer)
         {
             AudioManager.Instance?.PlayLocal(AudioManager.Cue.Cash, -1.0f, 1.08f);
             RetroNeonCabShell.Instance?.TriggerFloatingCash(
-                $"+${ProgressionRules.BountyCashReward} BOUNTY • +{ProgressionRules.BountyScrapReward} SCRAP",
+                $"+${cashReward} BOUNTY • +{scrapReward} SCRAP",
                 new Color(1.0f, 0.84f, 0.2f));
         }
         else
@@ -175,7 +182,7 @@ public partial class BountyCrate : Area3D
             AudioManager.Instance?.PlayWorld(AudioManager.Cue.Cash, GlobalPosition);
         }
 
-        kart.TriggerSpeechBubble($"BOUNTY +${ProgressionRules.BountyCashReward}!");
+        kart.TriggerSpeechBubble($"BOUNTY +${cashReward}!");
         QueueFree();
     }
 }

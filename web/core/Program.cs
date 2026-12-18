@@ -14,6 +14,45 @@ public partial class Program
         => FareRules.Calculate(distance, passengers, tip, panic, vip, thrill, brawlEvents, rescuedMult).Total;
 
     [JSExport]
+    public static int FareV3(
+        int distance,
+        int passengers,
+        int tip,
+        float panic,
+        bool vip,
+        bool thrill,
+        int brawlEvents,
+        float rescuedMult,
+        float fareBaseMult,
+        float thrillTipMult,
+        float vipCleanMult,
+        float battleScarredRate)
+        => FareRules.CalculateWithModifiers(
+            distance, passengers, tip, panic, vip, thrill, brawlEvents, rescuedMult,
+            fareBaseMult, thrillTipMult, vipCleanMult, battleScarredRate).Total;
+
+    [JSExport]
+    public static string RollPitSkillsJson(int runSeed, int shiftNumber, int rerollCount, int playerRank, string ownedCsv)
+        => SkillCatalog.RollDraftJson(runSeed, shiftNumber, rerollCount, playerRank, ownedCsv);
+
+    [JSExport]
+    public static int ComputeCabMasteryLevel(int xp) => CabPerkRules.ComputeMasteryLevel(xp);
+
+    [JSExport]
+    public static int CabMasteryXpForLevel(int level) => CabPerkRules.MasteryXpForLevel(level);
+
+    [JSExport]
+    public static int RepairCostWithPerks(int baseFee, int perHp, int maxCost, int currentHp, int vehicleIndex, bool hasExpressPass)
+        => CabPerkRules.ComputeRepairCost(baseFee, perHp, maxCost, currentHp, vehicleIndex, hasExpressPass);
+
+    [JSExport]
+    public static bool CheckVehicleUnlock(int option, int highestCash, int bestEndlessDistance, int dispatchRank)
+        => CabPerkRules.CheckVehicleUnlock(option, highestCash, bestEndlessDistance, dispatchRank);
+
+    [JSExport]
+    public static float SurgeMultiplier(int streak) => SkillCatalog.SurgeMultiplier(streak);
+
+    [JSExport]
     public static int XpForRank(int rank) => ProgressionRules.XpForNextRank(rank);
 
     [JSExport]

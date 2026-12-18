@@ -147,7 +147,9 @@ public partial class WeaponPickup : Area3D
                 return;
             }
 
-            int ammo = WeaponType == GameManager.WeaponClass.Rocket ? 3 : 20;
+            int baseAmmo = WeaponType == GameManager.WeaponClass.Rocket ? 3 : 20;
+            bool hasOverclocked = GameManager.Instance?.HasSkill(peerId, "overclocked_ordnance") ?? false;
+            int ammo = SkillCatalog.OverclockedAmmo(baseAmmo, hasOverclocked);
             var newWeapon = new GameManager.Weapon
             {
                 Class = WeaponType,

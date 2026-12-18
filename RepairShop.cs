@@ -248,7 +248,7 @@ public partial class RepairShop : Area3D
             r.Elapsed += dt;
             _currentRepair = r;
 
-            if (r.Elapsed >= RepairDuration)
+            if (r.Elapsed >= GetRepairDurationForPeer(r.PeerId))
             {
                 CompleteRepair();
             }
@@ -336,7 +336,8 @@ public partial class RepairShop : Area3D
 
         // Bay busy — show progress.
         ActiveRepair r = _currentRepair!.Value;
-        float t = Mathf.Clamp(r.Elapsed / RepairDuration, 0.0f, 1.0f);
+        float duration = GetRepairDurationForPeer(r.PeerId);
+        float t = Mathf.Clamp(r.Elapsed / duration, 0.0f, 1.0f);
 
         _progressBarBacking.Visible = true;
         _progressBarFill.Visible = true;
@@ -347,7 +348,7 @@ public partial class RepairShop : Area3D
         float offset = -(fullWidth - currentWidth) * 0.5f;
         _progressBarFill.Position = new Vector3(offset, _progressBarBacking.Position.Y, _progressBarBacking.Position.Z + 0.01f);
 
-        float remaining = Mathf.Max(0.0f, RepairDuration - r.Elapsed);
+        float remaining = Mathf.Max(0.0f, duration - r.Elapsed);
         _statusLabel.Text = $"REPAIRING... {remaining:0.0}s";
     }
 
@@ -371,9 +372,10 @@ public partial class RepairShop : Area3D
         // Active repair for the local kart?
         if (_currentRepair.HasValue && _currentRepair.Value.PeerId == 1)
         {
+            float duration = GetRepairDurationForPeer(1);
             inProgress = true;
-            progress = Mathf.Clamp(_currentRepair.Value.Elapsed / RepairDuration, 0.0f, 1.0f);
-            text = $"REPAIRING... {Mathf.Max(0.0f, RepairDuration - _currentRepair.Value.Elapsed):0.0}s";
+            progress = Mathf.Clamp(_currentRepair.Value.Elapsed / duration, 0.0f, 1.0f);
+            text = $"REPAIRING... {Mathf.Max(0.0f, duration - _currentRepair.Value.Elapsed):0.0}s";
             return true;
         }
 
@@ -480,12 +482,18 @@ public partial class RepairShop : Area3D
         }
     }
 
+    private float GetRepairDurationForPeer(int peerId)
+    {
+        bool hasPass = GameManager.Instance?.HasSkill(peerId, "turbo_bay_pass") ?? false;
+        return hasPass ? 1.2f : RepairDuration;
+    }
+
     private int ComputeCost(int peerId)
     {
         if (GameManager.Instance == null) return 0;
         int health = GameManager.Instance.GetPlayerHealth(peerId);
-        int missing = Mathf.Max(0, 100 - health);
-        int raw = BaseServiceFee + missing * PerMissingHealthCost;
-        return Mathf.Min(raw, MaxRepairCost);
+        int vehicleIdx = GameManager.Instance.GetKart(peerId)?.VehicleOption ?? 0;
+        bool hasPass = GameManager.Instance.HasSkill(peerId, "turbo_bay_pass");
+        return CabPerkRules.ComputeRepairCost(BaseServiceFee, PerMissingHealthCost, MaxRepairCost, health, vehicleIdx, hasPass);
     }
 }

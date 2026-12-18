@@ -115,6 +115,13 @@ public partial class RocketProjectile : Node3D
                         if (kart.OwnerPeerId == SourcePeerId && _lifetime > 3.85f)
                             continue; // Don't self-damage immediately on firing
 
+                        if (kart.OwnerPeerId != SourcePeerId && (GameManager.Instance?.TryConsumeAutoFlare(kart.OwnerPeerId) ?? false))
+                        {
+                            AudioManager.Instance?.PlayWorld(AudioManager.Cue.Warning, kart.GlobalPosition, 1.0f, 1.25f, 80.0f);
+                            kart.TriggerSpeechBubble("AUTO-FLARE!");
+                            continue;
+                        }
+
                         float dist = explosionPos.DistanceTo(kart.GlobalPosition);
                         float falloff = Mathf.Clamp(1.0f - (dist / BlastRadius), 0.2f, 1.0f);
                         int damage = Mathf.RoundToInt(BaseDamage * falloff);

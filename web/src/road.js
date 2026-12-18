@@ -24,7 +24,8 @@ function populate(g){
 }
 export function initRoad(g){
   const r=g.config.road
-  Object.assign(g.player,{x:0,z:r.StartZ,hp:r.VehicleHealth,speed:r.OpeningSpeed,boost:.35})
+  const startBoost=g.player.masteryLevel>=4?Math.min(1,.35+.35):.35
+  Object.assign(g.player,{x:0,z:r.StartZ,hp:r.VehicleHealth,speed:r.OpeningSpeed,boost:startBoost,slipstreamTimer:0,slipstreamGrace:0})
   g.road={next:0,immune:0,chain:0,draft:0,drift:0}
   g.distance=0;g.multiplier=1;g.speedLimit=r.OpeningSpeed;g.takedowns=0;g.nearMisses=0
   populate(g)
@@ -74,6 +75,8 @@ export function tickRoad(g,dt){
     if(Math.abs(dz)<2.6 && dx<1.53 && s.immune<=0){
       if(rival && (p.boosting||p.drifting)){
         award('Takedown',120,r.BoostAwardTakedown);g.takedowns=(g.takedowns||0)+1;c.z=p.z-44;c.x=-p.x
+      }else if((p.vehicle===1 && dx>1.25) || (p.slipstreamGrace||0)>0){
+        c.z=p.z-12
       }else{
         p.hp-=dx>1.25?r.ImpactDamageGlance:c.speed<1?r.ImpactDamageCrash:r.ImpactDamageBump
         p.speed*=.62;g.multiplier=1
@@ -83,7 +86,10 @@ export function tickRoad(g,dt){
       }
       c.passed=true
     }else if(!c.passed && dz<0){
-      if(dx>1.53 && dx<2.85 && p.speed>14){award('Near miss',45,r.BoostAwardNearMiss);g.nearMisses=(g.nearMisses||0)+1}
+      if(dx>1.53 && dx<2.85 && p.speed>14){
+        award('Near miss',45,r.BoostAwardNearMiss);g.nearMisses=(g.nearMisses||0)+1
+        if(p.vehicle===3){p.slipstreamTimer=2;p.slipstreamGrace=.75;g.notice('Slipstream +18%','boost')}
+      }
       c.passed=true
     }
   }

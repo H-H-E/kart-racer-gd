@@ -76,6 +76,11 @@ public partial class EndlessRoadMode : Node
         _kart = kart;
         RunSeed = seed;
         _stateTimer = CountdownSeconds;
+        var records = RunRecordManager.Load();
+        int masteryLv = CabPerkRules.ComputeMasteryLevel(
+            records.CabMasteryXp[Mathf.Clamp(kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1)]);
+        if (CabPerkRules.GrantsStartingNitrous(masteryLv))
+            Boost = Mathf.Min(Settings.BoostMaxCharge, Boost + 0.35f);
         kart.ResetForRun(new Transform3D(Basis.Identity, new Vector3(0, Settings.StartHeight, Settings.StartZ)));
         GameManager.Instance?.SetAllKartControlsEnabled(false);
         SetState(RunState.Countdown);
@@ -106,7 +111,8 @@ public partial class EndlessRoadMode : Node
             int meters = Mathf.RoundToInt(DistanceMeters);
             int xp = ProgressionRules.ComputeEndlessRunXp(meters, TakedownCount, NearMissCount);
             int scrap = ProgressionRules.ComputeEndlessRunScrap(meters, TakedownCount);
-            RunRecordManager.AwardProgression(xp, scrap, 0, TakedownCount, out var summary);
+            int vehicleOpt = IsInstanceValid(_kart) ? _kart.VehicleOption : -1;
+            RunRecordManager.AwardProgression(xp, scrap, 0, TakedownCount, vehicleOpt, out var summary);
             LastProgressionSummary = summary;
         }
         State = next;
@@ -180,6 +186,14 @@ public partial class EndlessRoadMode : Node
     {
         if (State != RunState.Running || _invulnerabilityTimer > 0.0f)
             return;
+
+        if (IsInstanceValid(_kart))
+        {
+            if (_kart.VehicleOption == 1 && severity == Kart.ImpactSeverity.Glance)
+                return;
+            if (_kart.SlipstreamGraceTimer > 0.0f)
+                return;
+        }
 
         float damage = severity switch
         {

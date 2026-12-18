@@ -10,19 +10,91 @@ const audio=new AudioBus(),input=new Input(action)
 const store='pain.taxi.v1'
 function migrateRecords(r){
   const rec=r&&typeof r==='object'?r:{}
+  const rawMastery=Array.isArray(rec.cabMastery)?rec.cabMastery:[]
+  const cabMastery=Array.from({length:6},(_,i)=>Math.max(0,Math.floor(Number(rawMastery[i])||0)))
   return {
     cash:Math.max(0,rec.cash||0),
     shift:Math.max(1,rec.shift||1),
     distance:Math.max(0,rec.distance||0),
     seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
     fares:Math.max(0,rec.fares||0),
-    schemaVersion:2,
+    schemaVersion:3,
     xp:Math.max(0,rec.xp||0),
     rank:Math.max(1,rec.rank||1),
     scrap:Math.max(0,rec.scrap||0),
     rivalsWrecked:Math.max(0,rec.rivalsWrecked||0),
     endlessTakedowns:Math.max(0,rec.endlessTakedowns||0),
+    cabMastery,
+    draftsBought:Math.max(0,rec.draftsBought||0),
   }
+}
+const SKILL_CATALOG=[
+  {Id:'armor_plating',Name:'ARMOR PLATING',ShortTag:'ARM',Description:'-25% hull damage & crash panic',RequiredRank:1,Cost:200,Consumable:false},
+  {Id:'nitrous_pack',Name:'NITROUS PACK',ShortTag:'NOS',Description:'+3 Nitrous charges (+100% boost)',RequiredRank:1,Cost:150,Consumable:true},
+  {Id:'fare_radar',Name:'FARE RADAR',ShortTag:'RDR',Description:'Prioritizes VIP & high-wealth fares',RequiredRank:1,Cost:150,Consumable:false},
+  {Id:'velvet_suspension',Name:'VELVET SUSPENSION',ShortTag:'VLV',Description:'-50% drift & light-bump panic',RequiredRank:1,Cost:175,Consumable:false},
+  {Id:'ramming_plow',Name:'RAMMING PLOW',ShortTag:'RAM',Description:'Boost rams deal 35 dmg & stun Rivals',RequiredRank:3,Cost:225,Consumable:false},
+  {Id:'drift_capacitor',Name:'DRIFT CAPACITOR',ShortTag:'CAP',Description:'4s of drift charges +1 Nitrous',RequiredRank:3,Cost:200,Consumable:false},
+  {Id:'surge_meter',Name:'SURGE METER',ShortTag:'SRG',Description:'Clean fare streak builds up to 2.0x payout',RequiredRank:3,Cost:225,Consumable:false},
+  {Id:'bounty_scanner',Name:'BOUNTY SCANNER',ShortTag:'BNT',Description:'+50% Rival bounty cash & Scrap',RequiredRank:3,Cost:175,Consumable:false},
+  {Id:'auto_flare',Name:'AUTO-FLARE POD',ShortTag:'FLR',Description:'Blocks 1st rocket hit per Shift',RequiredRank:5,Cost:275,Consumable:false},
+  {Id:'double_fare_rig',Name:'DOUBLE-STACK TRUNK',ShortTag:'2X',Description:'Hold 2 fares in queue simultaneously',RequiredRank:5,Cost:300,Consumable:false},
+  {Id:'turbo_bay_pass',Name:'EXPRESS PIT PASS',ShortTag:'PIT',Description:'Repair bays finish in 1.2s at 50% off',RequiredRank:5,Cost:200,Consumable:false},
+  {Id:'overclocked_ordnance',Name:'OVERCLOCKED BARRELS',ShortTag:'OVC',Description:'+50% weapon ammo, -35% cooldown',RequiredRank:5,Cost:250,Consumable:false},
+]
+const CAB_PERKS=[
+  {VehicleIndex:0,PerkName:'METER HUSTLE',Summary:'+15% fare base when boarding within 15s of drop-off'},
+  {VehicleIndex:1,PerkName:'STEEL BUMPER',Summary:'Glance-immune; +50% ram knockback & +10 ram dmg'},
+  {VehicleIndex:2,PerkName:'APEX DRIFTER',Summary:'+20% drift exit surge; 2.5x ThrillSeeker tips'},
+  {VehicleIndex:3,PerkName:'SLIPSTREAM PHASE',Summary:'Near-misses grant +18% top speed for 2.0s'},
+  {VehicleIndex:4,PerkName:'VIP LOUNGE',Summary:'VIPs cannot bail above 40% HP; +25% VIP clean bonus'},
+  {VehicleIndex:5,PerkName:'OLD-SCHOOL GRIT',Summary:'-50% repair cost; +10% tip per 25% hull missing'},
+]
+const MASTERY_THRESHOLDS=[0,300,900,2000,4000]
+function masteryLevel(xp){
+  if(forces?.ComputeCabMasteryLevel)return forces.ComputeCabMasteryLevel(xp)
+  const safe=Math.max(0,xp||0)
+  for(let i=MASTERY_THRESHOLDS.length-1;i>=0;i--)if(safe>=MASTERY_THRESHOLDS[i])return i+1
+  return 1
+}
+function nextMasteryThreshold(lv){
+  return lv>=5?MASTERY_THRESHOLDS[4]:MASTERY_THRESHOLDS[Math.min(4,Math.max(1,lv))]
+}
+function rollPitDraft(seed,shift,rerolls,rank,ownedIds){
+  if(forces?.RollPitSkillsJson){
+    try{return JSON.parse(forces.RollPitSkillsJson(seed,shift,rerolls,rank,(ownedIds||[]).join(',')))}catch{}
+  }
+  const catalog=config?.skills?.length?config.skills:SKILL_CATALOG
+  const owned=new Set((ownedIds||[]).map(x=>String(x||'').trim()).filter(Boolean))
+  let ownedPassives=0
+  for(const id of owned){const s=catalog.find(x=>x.Id===id);if(s&&!s.Consumable)ownedPassives++}
+  const r=Math.max(1,rank||1),sh=Math.max(1,shift||1),rr=Math.max(0,rerolls||0)
+  const pinArmor=sh===1&&rr===0&&!owned.has('armor_plating')&&ownedPassives<5
+  const eligible=[]
+  for(const s of catalog){
+    if(s.RequiredRank>r)continue
+    if(!s.Consumable&&(owned.has(s.Id)||ownedPassives>=5))continue
+    if(pinArmor&&s.Id==='armor_plating')continue
+    eligible.push(s)
+  }
+  let state=(Math.imul(seed>>>0,0x9E3779B9)^Math.imul(sh>>>0,0x85EBCA6B)^Math.imul((rr+1)>>>0,0xC2B2AE35))>>>0
+  if(!state)state=0x6D2B79F5
+  const nextUInt=()=>{
+    state=(state+0x9E3779B9)>>>0
+    let z=state
+    z=Math.imul((z^(z>>>16))>>>0,0x85EBCA6B)>>>0
+    z=Math.imul((z^(z>>>13))>>>0,0xC2B2AE35)>>>0
+    return (z^(z>>>16))>>>0
+  }
+  for(let i=eligible.length-1;i>0;i--){
+    const j=nextUInt()%(i+1)
+    ;[eligible[i],eligible[j]]=[eligible[j],eligible[i]]
+  }
+  const out=[]
+  if(pinArmor)out.push('armor_plating')
+  for(let i=0;i<eligible.length&&out.length<3;i++)out.push(eligible[i].Id)
+  if(out.length<3&&!out.includes('nitrous_pack'))out.push('nitrous_pack')
+  return out
 }
 function xpForRank(rank){
   if(forces?.XpForRank)return forces.XpForRank(rank)
@@ -65,13 +137,15 @@ function bankProgression(shiftCleared){
     earnedXp=forces?.ComputeCityXp
       ?forces.ComputeCityXp(s.nearFares||0,s.modFares||0,s.farFares||0,s.cleanVips||0,cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
       :((s.nearFares||0)*40+(s.modFares||0)*75+(s.farFares||0)*120+(s.cleanVips||0)*30+shiftXp+(s.bountiesCollected||0)*60+(s.cratesBroken||0)*10)
-    earnedScrap=forces?.ComputeCityScrap
+    earnedScrap=(forces?.ComputeCityScrap
       ?forces.ComputeCityScrap(cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
-      :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10)
+      :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10))+(s.scannerBonusScrap||0)
     records.rivalsWrecked+=s.rivalsWrecked||0
   }
   records.xp+=earnedXp
   records.scrap+=earnedScrap
+  const vIdx=Math.max(0,Math.min(5,(g.player?.vehicle??settings.vehicle??0)|0))
+  records.cabMastery[vIdx]=(records.cabMastery[vIdx]||0)+earnedXp
   const newRank=rankFromXp(records.xp)
   records.rank=newRank
   save()
@@ -84,8 +158,12 @@ function save(){
 }
 let g,screen='loading',config,view,forces,room,flash='',until=0,balance=0
 const unlocked=i=>{
+  if(forces?.CheckVehicleUnlock)return forces.CheckVehicleUnlock(i,records.cash,records.distance,records.rank)
   const req=config.cars[i].unlock
-  return records.cash>=req.RequiredCash && records.distance>=req.RequiredEndlessDistance
+  if(!req.RequiredCash&&!req.RequiredEndlessDistance&&(req.RequiredRank||1)<=1)return true
+  const statMet=(req.RequiredCash>0&&records.cash>=req.RequiredCash)||(req.RequiredEndlessDistance>0&&records.distance>=req.RequiredEndlessDistance)
+  const rankMet=(req.RequiredRank||1)>1&&records.rank>=req.RequiredRank
+  return statMet||rankMet
 }
 function notice(text,key){
   if(text){flash=text;until=performance.now()+1300}
@@ -139,8 +217,15 @@ function garage(i){
   view.loadCar(i)
   setScreen('garage')
   const car=config.cars[i]
-  panel.innerHTML='<small>GARAGE  /  0'+(i+1)+' OF 0'+config.cars.length+'</small><h2>'+car.Name+'</h2>'
+  const perks=config.cabPerks?.length?config.cabPerks:CAB_PERKS
+  const perk=perks[i]||CAB_PERKS[i]||CAB_PERKS[0]
+  const mxp=records.cabMastery?.[i]||0
+  const mlv=masteryLevel(mxp)
+  const star=mlv>=3?'★ ':''
+  panel.innerHTML='<small>GARAGE  /  0'+(i+1)+' OF 0'+config.cars.length+'</small><h2>'+star+car.Name+'</h2>'
   info(car.Subtitle+' · '+Math.round(car.MaxSpeed*3.6)+' KM/H')
+  info(perk.PerkName+' · '+perk.Summary)
+  info(mlv>=5?('MASTERY LV 5 MAX ('+mxp+' XP)'):('MASTERY LV '+mlv+' ('+mxp+'/'+nextMasteryThreshold(mlv)+' XP)'))
   const r=row(),n=config.cars.length
   button('← Previous',()=>garage((i+n-1)%n),false,r)
   button('Next →',()=>garage((i+1)%n),false,r)
@@ -149,7 +234,7 @@ function garage(i){
     for(const c of ['','midnight','ivory'])button(c||'yellow',()=>{settings.paint=c;save();garage(i)},c===settings.paint,colors)
     option('Roof sign','sign')
   }
-  button(unlocked(i)?'Select cab':car.unlock.Description,()=>{settings.vehicle=i;save();home()},true,panel,!unlocked(i))
+  button(unlocked(i)?'Select cab':('LOCKED: '+car.unlock.Description),()=>{settings.vehicle=i;save();home()},true,panel,!unlocked(i))
   back()
 }
 function stats(){
@@ -159,6 +244,7 @@ function stats(){
   info('Dispatch Rank    '+records.rank)
   info('Dispatch XP    '+records.xp+' ('+xpInfo.into+'/'+xpInfo.need+')')
   info('Scrap    '+records.scrap)
+  info('Skills Drafted    '+(records.draftsBought||0))
   info('Rivals Wrecked    '+records.rivalsWrecked)
   info('Endless Takedowns    '+records.endlessTakedowns)
   info('Highest shift    '+records.shift)
@@ -239,7 +325,9 @@ function online(){
 }
 function start(mode,seed=Math.floor(Math.random()*2147483646)+1){
   balance=0;until=0
-  g=create(config,mode,seed,settings,{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
+  const vIdx=Math.max(0,Math.min(5,settings.vehicle|0))
+  const mLv=masteryLevel(records.cabMastery?.[vIdx]||0)
+  g=create(config,mode,seed,{...settings,masteryLevel:mLv},{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
   setScreen('play')
   audio.play('countdown')
 }
@@ -281,13 +369,45 @@ function finish(reason,pit=false){
 }
 function pitMenu(prog=g?._lastProgression){
   setScreen('pit')
+  const p=g.player
+  const catalog=config.skills?.length?config.skills:SKILL_CATALOG
+  const owned=Array.isArray(p.skills)?p.skills:[]
+  const passiveCount=owned.filter(id=>!catalog.find(s=>s.Id===id)?.Consumable).length
+  const rerolls=g._city?.rerolls||0
+  const draft=rollPitDraft(g.seed,g.shift,rerolls,records.rank,owned)
+  const repairCost=p.vehicle===5?50:100
   panel.innerHTML='<small>SHIFT '+g.shift+' CLEARED</small><h2>Pit stop</h2>'
-  info('$'+balance+' available  ·  '+Math.round(g.player.hp)+'% health')
+  info('$'+balance+' available  ·  '+Math.round(p.hp)+'% health  ·  '+passiveCount+'/5 skills')
   if(prog)info('+'+prog.earnedXp+' XP  ·  +'+prog.earnedScrap+' SCRAP'+(prog.rankedUp?'  ·  ★ RANK UP → RANK '+prog.newRank+'!':''))
-  for(const [name,cost,key,val] of [['Repair',100,'hp',100],['Armor',200,'armor',true],['Nitrous',150,'boost',1],['Radar',150,'radar',true]]){
-    button(name+'  $'+cost,()=>{balance-=cost;g.player[key]=val;pitMenu(prog)},false,panel,balance<cost||g.player[key]===val)
+  button('Repair  $'+repairCost,()=>{balance-=repairCost;p.hp=100;pitMenu(prog)},false,panel,balance<repairCost||p.hp>=100)
+  for(const id of draft){
+    const s=catalog.find(x=>x.Id===id)
+    if(!s)continue
+    const isOwned=!s.Consumable&&owned.includes(s.Id)
+    const atCap=!s.Consumable&&!isOwned&&passiveCount>=5
+    const boostFull=s.Id==='nitrous_pack'&&p.boost>=1
+    const disabled=isOwned||atCap||boostFull||balance<s.Cost
+    const label=isOwned?(s.Name+' · INSTALLED'):atCap?(s.Name+' · MAX 5 SKILLS'):boostFull?(s.Name+' · FULL'):(s.Name+'  $'+s.Cost+' — '+s.Description)
+    button(label,()=>{
+      balance-=s.Cost
+      if(s.Id==='nitrous_pack')p.boost=1
+      else{
+        p.skills=[...(p.skills||[]),s.Id]
+        if(s.Id==='armor_plating')p.armor=true
+        if(s.Id==='fare_radar')p.radar=true
+        if(s.Id==='auto_flare')p.autoFlare=true
+      }
+      records.draftsBought=(records.draftsBought||0)+1
+      save()
+      pitMenu(prog)
+    },false,panel,disabled)
   }
-  button('Next shift',()=>{nextShift(g);g._city.hasRadar=g.player.radar;setScreen('play')},true)
+  button('Reroll Skills  $75',()=>{
+    balance-=75
+    if(g._city)g._city.rerolls=(g._city.rerolls||0)+1
+    pitMenu(prog)
+  },false,panel,balance<75)
+  button('Next shift',()=>{nextShift(g);setScreen('play')},true)
   button('Menu',home)
 }
 function action(a){
@@ -306,7 +426,15 @@ function hudFrame(){
     '<b>$'+g.cash+' / '+g.quota+'</b><br>SHIFT '+g.shift+' · '+Math.ceil(g.remaining)+'s'
   const stats=$('#speed')
   const wLabel=p.weapon?(p.weapon.type==='emp_shunt'?'EMP SHUNT':p.weapon.type):''
-  stats.innerHTML='<b>'+Math.round(Math.abs(p.speed)*3.6)+'</b> KM/H<br>HP <meter max="100" value="'+p.hp+'"></meter><br>NS <meter value="'+p.boost+'"></meter>'+(p.weapon?'<br>F · '+wLabel+' '+p.weapon.ammo:'')
+  const catalog=config.skills?.length?config.skills:SKILL_CATALOG
+  const tags=road?[]:(p.skills||[]).map(id=>{
+    let tag=catalog.find(s=>s.Id===id)?.ShortTag||id.toUpperCase()
+    if(id==='surge_meter'&&(p.surgeStreak||0)>0)tag+=' '+[1,1.25,1.5,2][Math.min(3,p.surgeStreak)]+'x'
+    if(id==='double_fare_rig'&&p.trunkFares?.length)tag+=':2X'
+    return tag
+  })
+  if((p.masteryLevel||1)>=2)tags.push((p.masteryLevel>=3?'★ LV':'LV')+p.masteryLevel)
+  stats.innerHTML='<b>'+Math.round(Math.abs(p.speed)*3.6)+'</b> KM/H<br>HP <meter max="100" value="'+p.hp+'"></meter><br>NS <meter value="'+p.boost+'"></meter>'+(p.weapon?'<br>F · '+wLabel+' '+p.weapon.ammo:'')+(tags.length?'<br><small>'+tags.join(' · ')+'</small>':'')
   $('#message').textContent=g.countdown>0?Math.ceil(g.countdown):performance.now()<until?flash:''
   const aim=$('#objective')
   map.hidden=road
@@ -326,7 +454,12 @@ function hudFrame(){
   for(const x of g.roads.xs)ctx.fillRect(134-x,8,8,175)
   for(const z of g.roads.zs)ctx.fillRect(9,91-z,258,8)
   function dot(o,color,r){ctx.beginPath();ctx.fillStyle=color;ctx.arc(138-o.x,95-o.z,r,0,Math.PI*2);ctx.fill()}
-  for(const c of g.cars)dot(c,'#ff4771',4)
+  const hasScanner=!!p.skills?.includes('bounty_scanner')
+  const pulse=hasScanner?(6+Math.sin(performance.now()/120)*1.5):4
+  for(const c of g.cars){
+    if(c!==p && hasScanner && c.kind==='rival' && c.ai?.fare)dot(c,'#ff00d4',pulse)
+    else dot(c,'#ff4771',4)
+  }
   for(const o of g.items){
     if(!o.active)continue
     if(o.kind==='pickup_marker')dot(o,o.rescued?'#00e5ff':'#ffcf00',o.rescued?5:4)
@@ -341,8 +474,10 @@ async function boot(){
   config=await fetch('/game/config.json').then(r=>r.json())
   if(!unlocked(settings.vehicle))settings.vehicle=0
   ;[view,{forces}]=await Promise.all([makeView($('#world'),config,settings.vehicle),core])
-  config.fare=forces.FareV2||((d,p,t,pa,v,th)=>forces.Fare(d,p,t,pa,v,th))
+  config.fareV3=forces.FareV3||null
+  config.fare=forces.FareV3||forces.FareV2||((d,p,t,pa,v,th)=>forces.Fare(d,p,t,pa,v,th))
   records.rank=rankFromXp(records.xp)
+  if(!unlocked(settings.vehicle))settings.vehicle=0
   save();home()
   let last=performance.now(),debt=0,lastHud=0
   function frame(now){

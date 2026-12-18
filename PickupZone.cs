@@ -193,7 +193,11 @@ public partial class PickupZone : Area3D
         int selectedHealth = int.MinValue;
         foreach (Kart kart in _overlappingKarts)
         {
-            if (!IsInstanceValid(kart) || kart.LinearVelocity.Length() >= 0.8f || kart.ActivePassenger.HasValue || kart.StunTimer > 0.0f)
+            if (!IsInstanceValid(kart) || kart.LinearVelocity.Length() >= 0.8f || kart.StunTimer > 0.0f)
+                continue;
+
+            bool canQueueSecond = kart.ActivePassenger.HasValue && (GameManager.Instance?.CanQueueTrunkFare(kart.OwnerPeerId) ?? false);
+            if (kart.ActivePassenger.HasValue && !canQueueSecond)
                 continue;
 
             int health = GameManager.Instance.GetPlayerHealth(kart.OwnerPeerId);
@@ -261,7 +265,10 @@ public partial class PickupZone : Area3D
             return;
 
         Kart localKart = GameManager.Instance?.GetKart(GetLocalPeerId());
-        if (localKart == null || !GodotObject.IsInstanceValid(localKart) || localKart.ActivePassenger.HasValue)
+        bool canQueueSecond = localKart != null && GodotObject.IsInstanceValid(localKart)
+            && localKart.ActivePassenger.HasValue
+            && (GameManager.Instance?.CanQueueTrunkFare(localKart.OwnerPeerId) ?? false);
+        if (localKart == null || !GodotObject.IsInstanceValid(localKart) || (localKart.ActivePassenger.HasValue && !canQueueSecond))
         {
             _visual.Visible = false;
             return;
@@ -315,8 +322,17 @@ public partial class PickupZone : Area3D
             RescuedMultiplier = IsRescuedFare ? ProgressionRules.RescuedFareMultiplier : 1.0f
         };
 
-        kart.BoardPassenger(data);
-        TaxiMode.Instance.OnPassengerBoarded(kart.OwnerPeerId, data);
+        if (kart.ActivePassenger.HasValue && (GameManager.Instance?.TryQueueTrunkFare(kart.OwnerPeerId, data) ?? false))
+        {
+            kart.PlayPickupEnterAudio();
+            kart.TriggerSpeechBubble("TRUNK FARE QUEUED!");
+            TaxiMode.Instance?.RefillPickupZones();
+        }
+        else
+        {
+            kart.BoardPassenger(data);
+            TaxiMode.Instance.OnPassengerBoarded(kart.OwnerPeerId, data);
+        }
 
         // Reset progress on all karts
         foreach (var k in _overlappingKarts)

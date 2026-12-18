@@ -156,6 +156,8 @@ public partial class EndlessRoadScoreSystem : Node
                 mode.AddScore(95);
                 mode.AddBoost(mode.Settings.BoostAwardNearMiss);
                 mode.RecordNearMiss();
+                if (_kart.VehicleOption == 3)
+                    _kart.TriggerSlipstreamPhase();
                 AudioManager.Instance?.PlayLocal(AudioManager.Cue.CollisionLight, -8.0f, 1.35f);
                 RetroNeonCabShell.Instance?.TriggerFloatingCash("+95 NEAR MISS! +BOOST", new Color(0.0f, 0.94f, 1.0f));
                 RetroNeonCabShell.Instance?.TriggerPassengerSpeech("CLOSE ONE!", new Color(1.0f, 0.9f, 0.2f));

@@ -8,29 +8,39 @@ using System;
 /// </summary>
 public static class VehicleUnlocks
 {
-    public readonly record struct Requirement(string Description, int RequiredCash, int RequiredEndlessDistance)
+    public readonly record struct Requirement(string Description, int RequiredCash, int RequiredEndlessDistance, int RequiredRank)
     {
-        public bool MetBy(RunRecordManager.RunRecordData records) =>
-            records.HighestTotalCash >= RequiredCash &&
-            records.BestEndlessDistance >= RequiredEndlessDistance;
+        public bool MetBy(RunRecordManager.RunRecordData records)
+        {
+            if (RequiredCash == 0 && RequiredEndlessDistance == 0 && RequiredRank <= 1)
+                return true;
+            bool statMet = (RequiredCash > 0 && records.HighestTotalCash >= RequiredCash)
+                || (RequiredEndlessDistance > 0 && records.BestEndlessDistance >= RequiredEndlessDistance);
+            bool rankMet = RequiredRank > 1 && records.DispatchRank >= RequiredRank;
+            return statMet || rankMet;
+        }
     }
 
-    // Indexed by the same order as Kart's vehicle roster.
+    // Indexed by the same order as Kart's vehicle roster (synced with CabPerkRules.UnlockRules).
     private static readonly Requirement[] Requirements =
     {
-        new("STARTER CAB", 0, 0),
-        new("EARN $2,500 IN A RUN", 2500, 0),
-        new("DRIVE 1,500 m ENDLESS", 0, 1500),
-        new("DRIVE 4,000 m ENDLESS", 0, 4000),
-        new("EARN $25,000 IN A RUN", 25000, 0),
-        new("CROWN VICTORIA", 0, 0)
+        FromRule(CabPerkRules.UnlockRules[0]),
+        FromRule(CabPerkRules.UnlockRules[1]),
+        FromRule(CabPerkRules.UnlockRules[2]),
+        FromRule(CabPerkRules.UnlockRules[3]),
+        FromRule(CabPerkRules.UnlockRules[4]),
+        FromRule(CabPerkRules.UnlockRules[5]),
     };
+
+    private static Requirement FromRule(CabPerkRules.VehicleUnlockRule rule)
+        => new(rule.Description, rule.RequiredCash, rule.RequiredEndlessDistance, rule.RequiredRank);
 
     public static int Count => Requirements.Length;
 
     public static Requirement Get(int option) => Requirements[Math.Clamp(option, 0, Requirements.Length - 1)];
 
-    public static bool IsUnlocked(int option, RunRecordManager.RunRecordData records) => Get(option).MetBy(records);
+    public static bool IsUnlocked(int option, RunRecordManager.RunRecordData records)
+        => CabPerkRules.CheckVehicleUnlock(option, records.HighestTotalCash, records.BestEndlessDistance, records.DispatchRank);
 
     /// <summary>
     /// Index of the next car still locked, or -1 once every car is available. Used to tell

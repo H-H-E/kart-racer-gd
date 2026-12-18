@@ -201,12 +201,31 @@ function makeCustomer(g, pos) {
   return { distance, wealth, archetype, maxDamage, groupSize, loadTime, baseFare };
 }
 
+function hasSkill(g, id) {
+  return Array.isArray(g?.player?.skills) && g.player.skills.includes(id);
+}
+
+function getRepairDuration(g) {
+  return hasSkill(g, 'turbo_bay_pass') ? 1.2 : cfg(g).RepairDuration;
+}
+
 function computePayout(g, fare, panic, styleTip) {
   const distance = fare.distance === 'far' ? 2 : fare.distance === 'moderate' ? 1 : 0;
   const brawlEvents = g?._city?.brawlEvents || 0;
   const rescuedMult = fare.rescued ? (g?.config?.progression?.RescuedFareMultiplier || 1.25) : 1;
+  const p = g?.player;
+  const masteryLv = Math.max(1, p?.masteryLevel || 1);
+  const masteryBonus = masteryLv >= 5 ? 0.05 : masteryLv >= 2 ? 0.03 : 0;
+  const surgeMult = hasSkill(g, 'surge_meter') ? [1, 1.25, 1.5, 2][clamp(p?.surgeStreak || 0, 0, 3)] : 1;
+  const hustleMult = fare.meterHustle ? 1.15 : 1;
+  const baseMult = hustleMult * surgeMult * (1 + masteryBonus);
+  const thrillTipMult = p?.vehicle === 2 ? 2.5 : 2.0;
+  const vipCleanMult = p?.vehicle === 4 ? 1.25 : 1.0;
+  const hp = Number.isFinite(p?.hp) ? p.hp : 100;
+  const battleScarredRate = p?.vehicle === 5 ? Math.min(3, Math.floor((100 - clamp(hp, 0, 100)) / 25)) * 0.1 : 0;
+  const fareFn = g.config.fareV3 || g.config.fare;
   return {
-    finalPayout: g.config.fare(
+    finalPayout: fareFn(
       distance,
       fare.groupSize,
       Math.floor(styleTip || 0),
@@ -215,6 +234,10 @@ function computePayout(g, fare, panic, styleTip) {
       fare.archetype === 'thrill',
       brawlEvents,
       rescuedMult,
+      baseMult,
+      thrillTipMult,
+      vipCleanMult,
+      battleScarredRate,
     ),
   };
 }
@@ -427,6 +450,8 @@ function resetShiftState(g) {
   s.pickupSerial = s.pickupSerial || 0;
   s.hasRadar = false;
   s.hasArmor = false;
+  s.rerolls = 0;
+  s.scannerBonusScrap = 0;
 
   g.items = [];
   g.target = null;
@@ -451,6 +476,10 @@ function resetShiftState(g) {
   p.armor = false;
   p.nitroCharges = 0;
   p.weapon = null;
+  p.skills = Array.isArray(p.skills) ? p.skills : [];
+  p.trunkFares = [];
+  p.fareCrashed = false;
+  p.lastDropoffTime = -1e9;
   const start = nearestIntersection(g, Number(p.x) || 0, Number(p.z) || 0);
   p.x = start.x;
   p.z = start.z;
@@ -512,6 +541,8 @@ export function initCity(g) {
     lastShiftCash: 0,
     hasRadar: false,
     hasArmor: false,
+    rerolls: 0,
+    scannerBonusScrap: 0,
     pendingNextShift: false,
     rivals() { return (g.cars || []).filter(car => car && car.kind === 'rival'); },
   };
@@ -526,7 +557,7 @@ function findPlayerObjective(g) {
   let best = null;
   let bestScore = -Infinity;
   let blockedByDamage = false;
-  const radar = !!g._city.hasRadar;
+  const radar = !!(g._city.hasRadar || p.radar || hasSkill(g, 'fare_radar'));
   for (const pickup of g._city.pickups) {
     if (!pickup.active) continue;
     if (hp < 100 - pickup.maxDamage) { blockedByDamage = true; continue; }
@@ -607,9 +638,11 @@ function syncDerived(g) {
 
 function beginBoarding(g, pickup) {
   const s = g._city;
-  if (s.activeFare || s.boarding) return;
+  const p = ensurePlayerCar(g);
+  const canQueueTrunk = hasSkill(g, 'double_fare_rig') && (!Array.isArray(p.trunkFares) || p.trunkFares.length === 0);
+  if ((s.activeFare && !canQueueTrunk) || s.boarding) return;
   s.boarding = { pickup, elapsed: 0 };
-  g.notice('Boarding passenger...', 'pickup_enter');
+  g.notice(s.activeFare ? 'Queueing 2nd fare...' : 'Boarding passenger...', 'pickup_enter');
 }
 
 function completeBoarding(g) {
@@ -617,25 +650,40 @@ function completeBoarding(g) {
   const b = s.boarding;
   if (!b) return;
   const pickup = b.pickup;
+  const p = ensurePlayerCar(g);
   s.boarding = null;
-  s.pickups = s.pickups.filter(p => p.id !== pickup.id);
+  s.pickups = s.pickups.filter(pk => pk.id !== pickup.id);
+
+  if (s.activeFare && hasSkill(g, 'double_fare_rig') && (!Array.isArray(p.trunkFares) || p.trunkFares.length === 0)) {
+    if (!Array.isArray(p.trunkFares)) p.trunkFares = [];
+    p.trunkFares.push({ ...pickup });
+    p.boardingProgress = 0;
+    g.notice('Trunk fare queued (2/2)', 'boarding_complete');
+    spawnPickupZones(g);
+    syncPickupItems(g);
+    return;
+  }
+
   const destPos = pickDestination(g, pickup.pos, pickup.distance, [
-    ...s.pickups.map(p => p.pos),
+    ...s.pickups.map(pk => pk.pos),
     ...Object.values(s.dropoffs).map(d => d && d.pos),
   ]);
-  const fare = { ...pickup };
+  const hustleActive = p.vehicle === 0 && ((Number(g.time) || 0) - (Number.isFinite(p.lastDropoffTime) ? p.lastDropoffTime : -1e9)) <= 15;
+  if (hustleActive) p.lastDropoffTime = -1e9;
+  const fare = { ...pickup, meterHustle: hustleActive };
   s.activeFare = fare;
   s.dropoffs.player = { pos: { x: destPos.x, z: destPos.z }, wealth: fare.wealth, owner: 'player' };
-  ensurePlayerCar(g).passenger = { archetype: fare.archetype, groupSize: fare.groupSize };
+  p.passenger = { archetype: fare.archetype, groupSize: fare.groupSize };
+  p.fareCrashed = false;
   s.styleTip = 0;
   s.brawlEvents = 0;
   s.panic = clamp(s.panic, 0, 100);
-  g.notice(`Passenger aboard (${fare.archetype})`, 'boarding_complete');
+  g.notice(hustleActive ? 'HUSTLE! +15% base fare' : `Passenger aboard (${fare.archetype})`, 'boarding_complete');
   spawnPickupZones(g);
   syncPickupItems(g);
 }
 
-function clearPlayerFare(g) {
+function clearPlayerFare(g, promoteTrunk = false) {
   const s = g._city;
   s.activeFare = null;
   s.dropoffs.player = null;
@@ -645,12 +693,32 @@ function clearPlayerFare(g) {
   const p = ensurePlayerCar(g);
   p.passenger = null;
   p.boardingProgress = 0;
+
+  if (promoteTrunk && s.phase === 'active' && Array.isArray(p.trunkFares) && p.trunkFares.length > 0) {
+    const nextRaw = p.trunkFares.shift();
+    const hustleActive = p.vehicle === 0 && ((Number(g.time) || 0) - (Number.isFinite(p.lastDropoffTime) ? p.lastDropoffTime : -1e9)) <= 15;
+    if (hustleActive) p.lastDropoffTime = -1e9;
+    const fare = { ...nextRaw, meterHustle: hustleActive };
+    const destPos = pickDestination(g, { x: p.x, z: p.z }, fare.distance, [
+      ...s.pickups.map(pk => pk.pos),
+      ...Object.values(s.dropoffs).map(d => d && d.pos),
+    ]);
+    s.activeFare = fare;
+    s.dropoffs.player = { pos: { x: destPos.x, z: destPos.z }, wealth: fare.wealth, owner: 'player' };
+    p.passenger = { archetype: fare.archetype, groupSize: fare.groupSize };
+    p.fareCrashed = false;
+    s.styleTip = 0;
+    s.brawlEvents = 0;
+    g.notice(hustleActive ? 'Trunk fare active! HUSTLE!' : 'Trunk fare active!', 'boarding_complete');
+  }
+
   syncPickupItems(g);
 }
 
 function awardPlayerFare(g) {
   const s = g._city;
   if (!s.activeFare) return;
+  const p = ensurePlayerCar(g);
   const payout = computePayout(g, s.activeFare, s.panic, s.styleTip);
   const dist = s.activeFare.distance;
   if (dist === 'far') s.farFares = (s.farFares || 0) + 1;
@@ -659,12 +727,18 @@ function awardPlayerFare(g) {
   if (s.activeFare.archetype === 'vip' && (s.panic || 0) <= 0.05) {
     s.cleanVips = (s.cleanVips || 0) + 1;
   }
+  if (hasSkill(g, 'surge_meter')) {
+    if (!p.fareCrashed && (s.panic || 0) < 25) p.surgeStreak = Math.min(3, (p.surgeStreak || 0) + 1);
+    else p.surgeStreak = 0;
+  }
+  p.fareCrashed = false;
+  p.lastDropoffTime = Number.isFinite(g.time) ? g.time : 0;
   g.score = (g.score || 0) + payout.finalPayout;
   g.cash = g.score;
   g.total = (g.total || 0) + payout.finalPayout;
   s.styleTip = 0;
   g.notice(`Fare +$${payout.finalPayout}`, 'fare_complete');
-  clearPlayerFare(g);
+  clearPlayerFare(g, true);
   const c = cfg(g);
   const quota = c.WinningCashTarget + ((Math.max(1, g.shift || 1) - 1) * c.EndlessQuotaStep);
   if (g.mode !== 'online' && g.score >= quota) completeShift(g);
@@ -715,7 +789,8 @@ function updatePlayerBoardingAndDropoff(g, dt) {
     s.settle = null;
   }
 
-  if (!s.activeFare) {
+  const canBoardMore = !s.activeFare || (hasSkill(g, 'double_fare_rig') && (!Array.isArray(p.trunkFares) || p.trunkFares.length === 0));
+  if (canBoardMore) {
     const speed = currentPlayerSpeed(g);
     const hp = Number.isFinite(p.hp) ? p.hp : 100;
     let candidate = null;
@@ -755,17 +830,25 @@ function updatePanic(g, dt) {
   let panic = Number.isFinite(s.panic) ? s.panic : 0;
   panic = Math.max(0, panic - c.PanicDecayPerSec * dt);
   if (p.drifting && s.activeFare) {
-    panic = Math.min(100, panic + c.PanicDriftGain * dt * 0.25);
+    const driftPanicMult = hasSkill(g, 'velvet_suspension') ? 0.5 : 1;
+    panic = Math.min(100, panic + c.PanicDriftGain * dt * 0.25 * driftPanicMult);
     s.styleTip = (s.styleTip || 0) + dt * 8;
   }
   if (s.panicSpike) { panic = Math.min(100, panic + s.panicSpike); s.panicSpike = 0; }
   if (!s.activeFare) panic = Math.max(0, panic - c.PanicDecayPerSec * dt * 0.5);
-  s.panic = clamp(panic, 0, 100);
+  panic = clamp(panic, 0, 100);
+  const hp = Number.isFinite(p.hp) ? p.hp : 100;
+  if (p.vehicle === 4 && s.activeFare?.archetype === 'vip' && hp >= 40) {
+    panic = Math.min(90, panic);
+  }
+  s.panic = panic;
   p.panic = s.panic;
 
   if (s.activeFare && s.panic >= 100) {
     g.notice('Passenger bailed out!', 'passenger_bailout');
-    clearPlayerFare(g);
+    p.surgeStreak = 0;
+    p.fareCrashed = true;
+    clearPlayerFare(g, false);
     s.panic = 35;
   }
 }
@@ -775,29 +858,47 @@ export function applyCrash(g, severity = 1) {
   const c = cfg(g);
   const s = g._city;
   if (s.phase !== 'active') return;
-  s.panicSpike = (s.panicSpike || 0) + c.PanicCrashGain * clamp(severity, 0.2, 4);
   const p = ensurePlayerCar(g);
+  const hadArmor = !!(p.armor || s.hasArmor || hasSkill(g, 'armor_plating'));
+  const velvetLight = hasSkill(g, 'velvet_suspension') && severity < 1.3;
+  const panicScale = clamp(severity, 0.2, 4) * (hadArmor ? 0.75 : 1) * (velvetLight ? 0.5 : 1);
+  s.panicSpike = (s.panicSpike || 0) + c.PanicCrashGain * panicScale;
   const dmg = Math.round(6 * clamp(severity, 0.2, 4));
-  const hadArmor = !!(p.armor || s.hasArmor);
   const actualDmg = hadArmor ? Math.max(1, Math.round(dmg * 0.75)) : dmg;
   if (Number.isFinite(p.hp)) p.hp = clamp(p.hp - actualDmg, 0, 100);
+  p.fareCrashed = true;
+  p.surgeStreak = 0;
   g.notice('Crash!', 'crash');
   if (p.hp <= 0) {
     p.hp = 100;
     g.score = Math.max(0, (g.score || 0) - 50);
     g.cash = g.score;
     g.total = Math.max(0, (g.total || 0));
-    clearPlayerFare(g);
+    p.trunkFares = [];
+    clearPlayerFare(g, false);
     const spawn = nearestIntersection(g, 0, 0);
     p.x = spawn.x; p.z = spawn.z; p.speed = 0;
     g.notice('Wrecked! Tow to depot (-$50)', 'crash');
   }
 }
 
+export function tryConsumeAutoFlare(g) {
+  const p = g?.player;
+  if (p && hasSkill(g, 'auto_flare') && p.autoFlare) {
+    p.autoFlare = false;
+    g.notice?.('AUTO-FLARE!', 'warning');
+    return true;
+  }
+  return false;
+}
+
 function computeRepairCost(g, hp) {
   const c = cfg(g);
-  const missing = Math.max(0, 100 - (Number.isFinite(hp) ? hp : 100));
-  return Math.min(c.RepairMaxCost, c.RepairBaseFee + missing * c.RepairPerHp);
+  const p = ensurePlayerCar(g);
+  const missing = Math.max(0, 100 - clamp(Number.isFinite(hp) ? hp : 100, 0, 100));
+  const raw = Math.min(c.RepairMaxCost, c.RepairBaseFee + missing * c.RepairPerHp);
+  const mult = (p.vehicle === 5 ? 0.5 : 1) * (hasSkill(g, 'turbo_bay_pass') ? 0.5 : 1);
+  return Math.max(10, Math.round(raw * mult));
 }
 
 function updateRepairShop(g, dt) {
@@ -816,9 +917,10 @@ function updateRepairShop(g, dt) {
   const needsRepair = hp < 100;
   const canAfford = (g.cash || 0) >= computeRepairCost(g, hp);
   const blockedByPassenger = !!s.activeFare;
+  const repairDur = getRepairDuration(g);
 
   shop.busy = !!s.repair.active;
-  shop.progress = s.repair.active ? clamp(s.repair.elapsed / c.RepairDuration, 0, 1) : 0;
+  shop.progress = s.repair.active ? clamp(s.repair.elapsed / repairDur, 0, 1) : 0;
   shop.cost = computeRepairCost(g, hp);
 
   if (s.repair.active) {
@@ -828,8 +930,8 @@ function updateRepairShop(g, dt) {
       return;
     }
     s.repair.elapsed += dt;
-    shop.progress = clamp(s.repair.elapsed / c.RepairDuration, 0, 1);
-    if (s.repair.elapsed >= c.RepairDuration) {
+    shop.progress = clamp(s.repair.elapsed / repairDur, 0, 1);
+    if (s.repair.elapsed >= repairDur) {
       const cost = s.repair.cost;
       if ((g.cash || 0) >= cost && (Number.isFinite(p.hp) ? p.hp : 100) < 100) {
         g.cash -= cost;
@@ -864,6 +966,7 @@ function updateRepairShop(g, dt) {
 
 function applyArcadePickup(g, it) {
   const p = ensurePlayerCar(g);
+  const ammoMult = hasSkill(g, 'overclocked_ordnance') ? 1.5 : 1;
   switch (it.kind) {
     case 'nitro':
       p.boost = clamp((Number(p.boost) || 0) + 0.5, 0, 1);
@@ -886,11 +989,11 @@ function applyArcadePickup(g, it) {
       g.notice(`Cash +$${it.amount || 100}`, 'pickup_item');
       break;
     case 'weapon':
-      p.weapon = { type: pick(g, ['rocket', 'assault']), ammo: 6 };
+      p.weapon = { type: pick(g, ['rocket', 'assault']), ammo: Math.ceil(6 * ammoMult) };
       g.notice(`Weapon: ${p.weapon.type}`, 'pickup_item');
       break;
     case 'emp_shunt':
-      p.weapon = { type: 'emp_shunt', ammo: 1 };
+      p.weapon = { type: 'emp_shunt', ammo: Math.ceil(1 * ammoMult) };
       g.notice('EMP SHUNT ARMED', 'pickup_item');
       break;
     default:
@@ -924,9 +1027,12 @@ function updateCratesAndArcade(g, dt) {
     applyArcadePickup(g, it);
   }
   const prog = g.config?.progression || {};
-  const bountyCash = prog.BountyCashReward || 125;
+  const baseBountyCash = prog.BountyCashReward || 125;
   const bountyBoost = prog.BountyNitrousBoost || 0.35;
-  const bountyScrap = prog.BountyScrapReward || 25;
+  const baseBountyScrap = prog.BountyScrapReward || 25;
+  const scannerMult = hasSkill(g, 'bounty_scanner') ? 1.5 : 1;
+  const bountyCash = Math.round(baseBountyCash * scannerMult);
+  const bountyScrap = Math.round(baseBountyScrap * scannerMult);
   for (const b of (s.bounties || [])) {
     if (!b.active) continue;
     b.ttl -= stepDt;
@@ -950,6 +1056,7 @@ function updateCratesAndArcade(g, dt) {
       g.total = (g.total || 0) + bountyCash;
       p.boost = Math.min(1, (p.boost || 0) + bountyBoost);
       s.bountiesCollected = (s.bountiesCollected || 0) + 1;
+      s.scannerBonusScrap = (s.scannerBonusScrap || 0) + Math.max(0, bountyScrap - baseBountyScrap);
       g.notice(`Bounty +$${bountyCash} · +${bountyScrap} Scrap`, 'cash');
       const quota = c.WinningCashTarget + ((Math.max(1, g.shift || 1) - 1) * c.EndlessQuotaStep);
       if (g.mode !== 'online' && g.score >= quota) completeShift(g);
@@ -1147,16 +1254,29 @@ function updateRivals(g, dt) {
 
   // Rival-vs-player collision (simple circle push + ram/panic/damage).
   const p = ensurePlayerCar(g);
+  const hasRammingPlow = hasSkill(g, 'ramming_plow');
+  const steelBumper = p.vehicle === 1;
   for (const r of rivals) {
     let d = dist2(p.x, p.z, r.x, r.z);
-    if (
-      d < 2.8 &&
-      Math.abs(p.speed || 0) > 14 &&
-      (p.boosting || (p.boost > 0 && g.input?.boost) || p.drifting) &&
-      !(r._ramCooldown > 0)
-    ) {
+    const speed = Math.abs(p.speed || 0);
+    const boosting = !!(p.boosting || (p.boost > 0 && g.input?.boost));
+    let ramTriggered = false;
+    if (d < 2.8 && speed > 14 && (boosting || p.drifting) && !(r._ramCooldown > 0)) {
+      ramTriggered = true;
       r._ramCooldown = 0.75;
-      damageRival(g, r, 30, 'player');
+      const baseRam = (boosting && hasRammingPlow) ? 35 : 30;
+      const totalRamDmg = baseRam + (steelBumper ? 10 : 0);
+      if (d > 0.001) {
+        const kx = (r.x - p.x) / d;
+        const kz = (r.z - p.z) / d;
+        const kb = steelBumper ? 3.0 : 2.0;
+        r.x += kx * kb;
+        r.z += kz * kb;
+      }
+      if (boosting && hasRammingPlow) {
+        r.stunTimer = Math.max(r.stunTimer || 0, 1.4);
+      }
+      damageRival(g, r, totalRamDmg, 'player');
       recordBrawl(g);
       d = dist2(p.x, p.z, r.x, r.z);
     }
@@ -1169,9 +1289,10 @@ function updateRivals(g, dt) {
       r.x -= nx * push; r.z -= nz * push;
       const rel = Math.abs((p.speed || 0) - (r.speed || 0));
       if (rel > 4) {
-        if (p.cooldown>0) continue;
-        p.cooldown=.75;
-        applyCrash(g, clamp(rel / 10, 0.3, 1.5));
+        if (p.cooldown > 0) continue;
+        p.cooldown = 0.75;
+        const crashSev = clamp(rel / 10, 0.3, 1.5) * (ramTriggered && hasRammingPlow ? 0.5 : 1);
+        applyCrash(g, crashSev);
         g.notice('Rival hit!', 'crash');
       }
     }
@@ -1218,7 +1339,7 @@ export function tickCity(g, dt) {
     upsertItem(g, {
       x: g._city.repairShop.x, z: g._city.repairShop.z, kind: 'repair_shop', active: true,
       radius: g._city.repairShop.radius, busy: !!g._city.repair.active,
-      progress: g._city.repair.active ? clamp(g._city.repair.elapsed / cfg(g).RepairDuration, 0, 1) : 0,
+      progress: g._city.repair.active ? clamp(g._city.repair.elapsed / getRepairDuration(g), 0, 1) : 0,
       cost: computeRepairCost(g, (ensurePlayerCar(g).hp ?? 100)),
       label: 'REPAIR',
     });
@@ -1228,4 +1349,4 @@ export function tickCity(g, dt) {
   syncDerived(g);
 }
 
-export default { initCity, tickCity, applyCrash, damageRival, recordBrawl };
+export default { initCity, tickCity, applyCrash, damageRival, recordBrawl, tryConsumeAutoFlare };

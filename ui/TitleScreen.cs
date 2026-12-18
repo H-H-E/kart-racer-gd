@@ -94,12 +94,14 @@ void fragment(){
         row.AddThemeConstantOverride("separation", 12);
         garage.AddChild(row);
         row.AddChild(CarArrow(-1));
-        var details = new VBoxContainer { CustomMinimumSize = new Vector2(400, 76), Alignment = BoxContainer.AlignmentMode.Center };
+        var details = new VBoxContainer { CustomMinimumSize = new Vector2(400, 92), Alignment = BoxContainer.AlignmentMode.Center };
         details.AddThemeConstantOverride("separation", -2);
-        _vehicleLabel = MakeLabel("", _fontOrbitron, 30, Colors.White, HorizontalAlignment.Center);
-        _vehicleSubtitleLabel = MakeLabel("", _fontBody, 27, Hex("75edff"), HorizontalAlignment.Center);
+        _vehicleLabel = MakeLabel("", _fontOrbitron, 28, Colors.White, HorizontalAlignment.Center);
+        _vehicleSubtitleLabel = MakeLabel("", _fontBody, 22, Hex("75edff"), HorizontalAlignment.Center);
         _vehicleSubtitleLabel.Name = "VehicleSubtitleLabel";
-        foreach (Label line in new[] { _vehicleLabel, _vehicleSubtitleLabel })
+        _vehicleMasteryLabel = MakeLabel("", _fontBody, 19, Hex("fcd34d"), HorizontalAlignment.Center);
+        _vehicleMasteryLabel.Name = "VehicleMasteryLabel";
+        foreach (Label line in new[] { _vehicleLabel, _vehicleSubtitleLabel, _vehicleMasteryLabel })
         {
             line.AddThemeColorOverride("font_outline_color", Hex("080c20"));
             line.AddThemeConstantOverride("outline_size", 7);

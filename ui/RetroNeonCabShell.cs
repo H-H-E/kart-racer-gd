@@ -9,7 +9,6 @@ public partial class RetroNeonCabShell : CanvasLayer
     [Export] public int DefaultPixelation { get; set; } = 4;
 
     private const string SettingsPath = "user://pain_taxi_settings.cfg";
-    private const int PitRepairCost = 100;
     private static string ResolvedSettingsPath => HarnessProfile.Resolve(SettingsPath);
 
     private enum ShellScreen
@@ -119,10 +118,12 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Label _resultRecordLabel;
     private Button _resultPrimaryButton;
     private Button _pitRepairButton;
-    private Button _pitArmorButton;
-    private Button _pitNitrousButton;
-    private Button _pitRadarButton;
+    private readonly Button[] _pitSkillButtons = new Button[3];
+    private readonly string[] _pitDraftIds = { "", "", "" };
+    private Button _pitRerollButton;
     private Control _pitStopSection;
+    private Label _skillStripLabel;
+    private int _cachedCabMasteryLevel = 1;
     private Label _weaponLabel;
     private Label _connectionStatusLabel;
     private LineEdit _joinAddressField;
@@ -138,6 +139,7 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Button _reducedMotionButton;
     private Button _dailyRunButton;
     private Label _vehicleLabel;
+    private Label _vehicleMasteryLabel;
     private Control _crownCustomization;
     private Button _crownRoofSignButton;
     private Button[] _crownSwatchButtons = Array.Empty<Button>();
@@ -462,6 +464,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         result["dispatch_xp"] = records.DispatchXp;
         result["scrap"] = records.Scrap;
         result["rivals_wrecked_run"] = taxi?.RivalsWreckedRun ?? 0;
+        result["active_skills"] = new Godot.Collections.Array<string>(GameManager.Instance?.GetActiveSkills(peerId) ?? Array.Empty<string>());
+        int masteryOpt = validKart ? Mathf.Clamp(kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1) : 0;
+        result["cab_mastery_level"] = CabPerkRules.ComputeMasteryLevel(records.CabMasteryXp[masteryOpt]);
+        result["surge_multiplier"] = GameManager.Instance?.GetSurgeMultiplier(peerId) ?? 1.0f;
         result["results_visible"] = _currentScreen == ShellScreen.Results;
         return result;
     }
@@ -627,7 +633,37 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (IsNetworked() || TaxiMode.Instance?.Phase != TaxiMode.MatchPhase.Intermission)
             return;
 
-        if (GameManager.Instance?.TryPurchaseRepair(1, PitRepairCost) == true)
+        int cost = CabPerkRules.ComputePitRepairCost(_kart?.VehicleOption ?? 0);
+        if (GameManager.Instance?.TryPurchaseRepair(1, cost) == true)
+            AudioManager.Instance?.PlayUiConfirm();
+
+        RefreshPitStoreButtons();
+    }
+
+    public void BuyPitSkillSlot(int slot)
+    {
+        if (IsNetworked() || TaxiMode.Instance?.Phase != TaxiMode.MatchPhase.Intermission)
+            return;
+
+        if (slot < 0 || slot >= _pitDraftIds.Length)
+            return;
+
+        string skillId = _pitDraftIds[slot];
+        if (string.IsNullOrEmpty(skillId))
+            return;
+
+        if (GameManager.Instance?.TryPurchaseSkill(1, skillId) == true)
+            AudioManager.Instance?.PlayUiConfirm();
+
+        RefreshPitStoreButtons();
+    }
+
+    public void RerollPitSkills()
+    {
+        if (IsNetworked() || TaxiMode.Instance?.Phase != TaxiMode.MatchPhase.Intermission)
+            return;
+
+        if (GameManager.Instance?.TryRerollPitStop(1) == true)
             AudioManager.Instance?.PlayUiConfirm();
 
         RefreshPitStoreButtons();
@@ -937,11 +973,24 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (_kart == null)
             return;
 
+        int opt = Mathf.Clamp(_kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1);
+        int masteryXp = records.CabMasteryXp[opt];
+        int masteryLv = CabPerkRules.ComputeMasteryLevel(masteryXp);
+        _cachedCabMasteryLevel = masteryLv;
+        CabPerkRules.CabPerkDef perk = CabPerkRules.GetPerk(opt);
+
         if (_vehicleLabel != null)
-            _vehicleLabel.Text = _kart.VehicleName;
+            _vehicleLabel.Text = masteryLv >= 3 ? $"★ {_kart.VehicleName}" : _kart.VehicleName;
 
         if (_vehicleSubtitleLabel != null)
-            _vehicleSubtitleLabel.Text = _kart.GetVehicleSubtitle();
+            _vehicleSubtitleLabel.Text = $"{_kart.GetVehicleSubtitle()}  •  {perk.PerkName}";
+
+        if (_vehicleMasteryLabel != null)
+        {
+            _vehicleMasteryLabel.Text = masteryLv >= CabPerkRules.MaxMasteryLevel
+                ? $"MASTERY LV {masteryLv} MAX ({masteryXp} XP)  •  {perk.Summary}"
+                : $"MASTERY LV {masteryLv} ({masteryXp}/{CabPerkRules.NextMasteryThreshold(masteryLv)} XP)  •  {perk.Summary}";
+        }
 
         if (_crownCustomization != null)
             _crownCustomization.Visible = _kart.VehicleOption == 5;
@@ -1346,6 +1395,14 @@ public partial class RetroNeonCabShell : CanvasLayer
         _panicBar.Visible = false; // Hide by default until hired
         statusContainer.AddChild(_panicBar);
 
+        _skillStripLabel = MakeLabel("", _fontBody, 18, Hex("fcd34d"), HorizontalAlignment.Center);
+        _skillStripLabel.Name = "SkillStripLabel";
+        _skillStripLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+        _skillStripLabel.AddThemeColorOverride("font_outline_color", Hex("090717"));
+        _skillStripLabel.AddThemeConstantOverride("outline_size", 5);
+        _skillStripLabel.Visible = false;
+        statusContainer.AddChild(_skillStripLabel);
+
         _statusLabel = MakeLabel("STATUS: VACANT", _fontBody, 30, Hex("00ff00"), HorizontalAlignment.Center);
         statusContainer.AddChild(WrapPill("StatusPill", _statusLabel, Hex("79f5fa"), 360.0f, 50.0f));
 
@@ -1355,7 +1412,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         statusContainer.AnchorBottom = 1.0f;
         statusContainer.OffsetLeft = -180.0f;
         statusContainer.OffsetRight = 180.0f;
-        statusContainer.OffsetTop = -110.0f;
+        statusContainer.OffsetTop = -134.0f;
         statusContainer.OffsetBottom = -32.0f;
         screen.AddChild(statusContainer);
 
@@ -1616,23 +1673,22 @@ public partial class RetroNeonCabShell : CanvasLayer
         _pitRepairButton.Pressed += BuyPitRepair;
         pitGrid.AddChild(_pitRepairButton);
 
-        _pitArmorButton = MakePixelButton("BUY ARMOR PLATING - $200", false, 200.0f, 52.0f);
-        _pitArmorButton.Name = "PitArmorButton";
-        _pitArmorButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _pitArmorButton.Pressed += BuyArmorUpgrade;
-        pitGrid.AddChild(_pitArmorButton);
+        for (int i = 0; i < _pitSkillButtons.Length; i++)
+        {
+            int slot = i;
+            Button card = MakePixelButton("SKILL CARD", false, 200.0f, 52.0f);
+            card.Name = i == 0 ? "PitArmorButton" : $"PitSkillCard{i}";
+            card.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            card.Pressed += () => BuyPitSkillSlot(slot);
+            _pitSkillButtons[i] = card;
+            pitGrid.AddChild(card);
+        }
 
-        _pitNitrousButton = MakePixelButton("BUY NITROUS (3x) - $150", false, 200.0f, 52.0f);
-        _pitNitrousButton.Name = "PitNitrousButton";
-        _pitNitrousButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _pitNitrousButton.Pressed += BuyNitrousUpgrade;
-        pitGrid.AddChild(_pitNitrousButton);
-
-        _pitRadarButton = MakePixelButton("BUY FARE RADAR - $150", false, 200.0f, 52.0f);
-        _pitRadarButton.Name = "PitRadarButton";
-        _pitRadarButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        _pitRadarButton.Pressed += BuyRadarUpgrade;
-        pitGrid.AddChild(_pitRadarButton);
+        _pitRerollButton = MakePixelButton($"REROLL SKILLS - ${SkillCatalog.RerollCost}", false, 200.0f, 44.0f);
+        _pitRerollButton.Name = "PitRerollButton";
+        _pitRerollButton.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _pitRerollButton.Pressed += RerollPitSkills;
+        pitColumn.AddChild(_pitRerollButton);
 
         HBoxContainer actionRow = new()
         {
@@ -1880,6 +1936,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         _timerLabel.GetParent<Control>().Visible = !OnHighway;
         _weaponLabel.GetParent<Control>().Visible = !OnHighway;
         _rankLabel.GetParent<Control>().Visible = !OnHighway;
+        int masteryOpt = _kart != null ? Mathf.Clamp(_kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1) : Mathf.Clamp(_selectedVehicleOption, 0, CabPerkRules.VehicleCount - 1);
+        _cachedCabMasteryLevel = CabPerkRules.ComputeMasteryLevel(RunRecordManager.Load().CabMasteryXp[masteryOpt]);
+        if (_skillStripLabel != null)
+            _skillStripLabel.Visible = false;
         _timerLabel.AddThemeColorOverride("font_color", Colors.White);
         _checkpointLabel.AddThemeColorOverride("font_color", Colors.White);
         _cachedObjectiveColor = new Color(-1, -1, -1);
@@ -2110,6 +2170,48 @@ public partial class RetroNeonCabShell : CanvasLayer
                 }
             }
             _weaponLabel.GetParent<Control>().Visible = hasGear;
+        }
+
+        if (_skillStripLabel != null)
+        {
+            int vOpt = _kart != null ? Mathf.Clamp(_kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1) : 0;
+            int mLv = _cachedCabMasteryLevel;
+            if (OnHighway)
+            {
+                _skillStripLabel.Visible = mLv >= 2;
+                if (mLv >= 2)
+                {
+                    string star = mLv >= 3 ? "★ " : "";
+                    _skillStripLabel.Text = $"{star}MASTERY LV {mLv}  •  {CabPerkRules.GetPerk(vOpt).PerkName}";
+                }
+            }
+            else
+            {
+                string[] skills = GameManager.Instance?.GetActiveSkills(peerId) ?? Array.Empty<string>();
+                int trunkCount = GameManager.Instance?.GetTrunkFareCount(peerId) ?? 0;
+                float surgeMult = GameManager.Instance?.GetSurgeMultiplier(peerId) ?? 1.0f;
+                if (skills.Length == 0 && trunkCount == 0 && mLv < 2)
+                {
+                    _skillStripLabel.Visible = false;
+                }
+                else
+                {
+                    var parts = new List<string>(skills.Length + 2);
+                    foreach (string sId in skills)
+                    {
+                        string tag = SkillCatalog.Find(sId)?.ShortTag ?? sId.ToUpperInvariant();
+                        if (sId == "surge_meter" && surgeMult > 1.0f)
+                            tag = $"{tag} {surgeMult:0.##}x";
+                        else if (sId == "double_fare_rig" && trunkCount > 0)
+                            tag = $"{tag}:TRUNK";
+                        parts.Add(tag);
+                    }
+                    if (mLv >= 2)
+                        parts.Add(mLv >= 3 ? $"★ LV{mLv}" : $"LV{mLv}");
+                    _skillStripLabel.Text = string.Join("  •  ", parts);
+                    _skillStripLabel.Visible = true;
+                }
+            }
         }
 
         if (_kart != null && GodotObject.IsInstanceValid(_kart))
@@ -2536,9 +2638,11 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         _pitStopSection.Visible = false;
         if (_pitRepairButton != null) _pitRepairButton.Visible = false;
-        if (_pitArmorButton != null) _pitArmorButton.Visible = false;
-        if (_pitNitrousButton != null) _pitNitrousButton.Visible = false;
-        if (_pitRadarButton != null) _pitRadarButton.Visible = false;
+        foreach (Button card in _pitSkillButtons)
+        {
+            if (card != null) card.Visible = false;
+        }
+        if (_pitRerollButton != null) _pitRerollButton.Visible = false;
 
         ShowScreen(ShellScreen.Results);
     }
@@ -2661,30 +2765,78 @@ public partial class RetroNeonCabShell : CanvasLayer
     private void RefreshPitStoreButtons()
     {
         RefreshPitRepairButton();
-        if (_pitArmorButton == null) return;
+        if (_pitSkillButtons == null || _pitSkillButtons.Length < 3) return;
 
         bool availableAtPit = !IsNetworked() && TaxiMode.Instance?.Phase == TaxiMode.MatchPhase.Intermission;
         _pitStopSection.Visible = availableAtPit || _resultHint.Visible;
-        _pitArmorButton.Visible = availableAtPit;
-        _pitNitrousButton.Visible = availableAtPit;
-        _pitRadarButton.Visible = availableAtPit;
+        foreach (Button card in _pitSkillButtons)
+        {
+            if (card != null)
+                card.Visible = availableAtPit;
+        }
+        if (_pitRerollButton != null)
+            _pitRerollButton.Visible = availableAtPit;
         if (!availableAtPit) return;
 
         int bank = GameManager.Instance?.GetPlayerMoney(1) ?? 0;
         var taxi = TaxiMode.Instance;
         _resultStandingsLabel.Text = $"SHIFT: ${taxi.GetScore(1)}  •  BANK: ${bank}  •  NEXT: ${taxi.CurrentCashQuota + taxi.EndlessQuotaStep}";
-        bool hasArmor = GameManager.Instance?.HasArmorPlating(1) ?? false;
+
+        var records = RunRecordManager.Load();
+        int runSeed = TrackBuilder.Instance?.Seed ?? 1337;
+        int rerolls = GameManager.Instance?.GetPitRerollCount(1) ?? 0;
+        string[] owned = GameManager.Instance?.GetActiveSkills(1) ?? Array.Empty<string>();
+        string[] rolled = SkillCatalog.RollDraft(runSeed, taxi.ShiftNumber, rerolls, records.DispatchRank, owned);
+
+        // Assign temporary names first so renaming PitArmorButton never collides across cards.
+        for (int i = 0; i < _pitSkillButtons.Length; i++)
+        {
+            _pitDraftIds[i] = i < rolled.Length ? rolled[i] : string.Empty;
+            if (_pitSkillButtons[i] != null)
+                _pitSkillButtons[i].Name = $"_TempPitCard_{i}";
+        }
+
+        int passiveCount = GameManager.Instance?.GetPassiveSkillCount(1) ?? 0;
         int nitrous = GameManager.Instance?.GetNitrousCharges(1) ?? 0;
-        bool hasRadar = GameManager.Instance?.HasFareRadar(1) ?? false;
 
-        _pitArmorButton.Disabled = hasArmor || bank < 200;
-        _pitArmorButton.Text = hasArmor ? "ARMOR PLATING: INSTALLED" : bank < 200 ? "ARMOR PLATING: $200" : "BUY ARMOR PLATING - $200";
+        for (int i = 0; i < _pitSkillButtons.Length; i++)
+        {
+            Button btn = _pitSkillButtons[i];
+            if (btn == null) continue;
+            string skillId = _pitDraftIds[i];
+            btn.Name = skillId == "armor_plating" ? "PitArmorButton" : $"PitSkillCard{i}";
 
-        _pitNitrousButton.Disabled = nitrous >= 3 || bank < 150;
-        _pitNitrousButton.Text = nitrous >= 3 ? "NITROUS TANK: FULL (3)" : bank < 150 ? "NITROUS TANK: $150" : "BUY NITROUS (3x) - $150";
+            var def = SkillCatalog.Find(skillId);
+            if (def == null)
+            {
+                btn.Disabled = true;
+                btn.Text = "SLOT SOLD OUT";
+                btn.TooltipText = "";
+                continue;
+            }
 
-        _pitRadarButton.Disabled = hasRadar || bank < 150;
-        _pitRadarButton.Text = hasRadar ? "FARE RADAR: ONLINE" : bank < 150 ? "FARE RADAR: $150" : "BUY FARE RADAR - $150";
+            var s = def.Value;
+            bool isOwned = s.Id != "nitrous_pack" && (GameManager.Instance?.HasSkill(1, s.Id) ?? false);
+            bool atCap = s.Id != "nitrous_pack" && !isOwned && passiveCount >= SkillCatalog.MaxPassiveSkillsPerRun;
+            bool nitrousFull = s.Id == "nitrous_pack" && nitrous >= 3;
+
+            btn.Disabled = isOwned || atCap || nitrousFull || bank < s.Cost;
+            btn.TooltipText = s.Description;
+            if (isOwned)
+                btn.Text = $"{s.Name}: INSTALLED";
+            else if (atCap)
+                btn.Text = $"MAX {SkillCatalog.MaxPassiveSkillsPerRun} SKILLS";
+            else if (nitrousFull)
+                btn.Text = "NITROUS TANK: FULL (3)";
+            else
+                btn.Text = $"{s.Name} - ${s.Cost}\n{s.Description}";
+        }
+
+        if (_pitRerollButton != null)
+        {
+            _pitRerollButton.Disabled = bank < SkillCatalog.RerollCost;
+            _pitRerollButton.Text = $"REROLL SKILLS - ${SkillCatalog.RerollCost}";
+        }
     }
 
     private void RefreshPitRepairButton()
@@ -2699,12 +2851,13 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         int health = GameManager.Instance?.GetPlayerHealth(1) ?? 100;
         int bank = GameManager.Instance?.GetPlayerMoney(1) ?? 0;
-        _pitRepairButton.Disabled = health >= 100 || bank < PitRepairCost;
+        int repairCost = CabPerkRules.ComputePitRepairCost(_kart?.VehicleOption ?? 0);
+        _pitRepairButton.Disabled = health >= 100 || bank < repairCost;
         _pitRepairButton.Text = health >= 100
             ? "TAXI AT FULL HP"
-            : bank < PitRepairCost
-                ? $"REPAIR NEEDS ${PitRepairCost}"
-                : $"REPAIR TAXI - ${PitRepairCost}";
+            : bank < repairCost
+                ? $"REPAIR NEEDS ${repairCost}"
+                : $"REPAIR TAXI - ${repairCost}";
     }
 
     private void SetConnectionStatus(string text, bool isError)

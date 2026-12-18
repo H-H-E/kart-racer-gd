@@ -33,6 +33,23 @@ public static class RunRecordManager
         public int Scrap { get; set; } = 0;
         public int LifetimeRivalsWrecked { get; set; } = 0;
         public int LifetimeEndlessTakedowns { get; set; } = 0;
+
+        // Stage 02 (SchemaVersion 3) Cab Mastery & Pit Stop draft tracking
+        public int[] CabMasteryXp { get; set; } = new int[CabPerkRules.VehicleCount];
+        public int TotalSkillDraftsBought { get; set; } = 0;
+    }
+
+    private static int[] NormalizeMasteryArray(int[] raw)
+    {
+        var result = new int[CabPerkRules.VehicleCount];
+        if (raw == null)
+            return result;
+
+        int count = Math.Min(raw.Length, result.Length);
+        for (int i = 0; i < count; i++)
+            result[i] = Math.Max(0, raw[i]);
+
+        return result;
     }
 
     public static RunRecordData Load()
@@ -57,7 +74,9 @@ public static class RunRecordManager
                 data.Scrap = Math.Max(0, data.Scrap);
                 data.LifetimeRivalsWrecked = Math.Max(0, data.LifetimeRivalsWrecked);
                 data.LifetimeEndlessTakedowns = Math.Max(0, data.LifetimeEndlessTakedowns);
+                data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
             }
+            data.CabMasteryXp = NormalizeMasteryArray(data.CabMasteryXp);
             data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
             return data;
         }
@@ -70,6 +89,8 @@ public static class RunRecordManager
     public static void Save(RunRecordData data)
     {
         data.SchemaVersion = ProgressionRules.CurrentSchemaVersion;
+        data.CabMasteryXp = NormalizeMasteryArray(data.CabMasteryXp);
+        data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
         data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
         using var file = FileAccess.Open(ResolvedRecordsFilePath, FileAccess.ModeFlags.Write);
         if (file == null)
@@ -79,10 +100,13 @@ public static class RunRecordManager
         file.StoreString(json);
     }
 
-    /// <summary>
-    /// Awards Dispatch XP, Scrap, and takedown tallies atomically and returns the rank transition summary.
-    /// </summary>
     public static void AwardProgression(int earnedXp, int earnedScrap, int rivalsWrecked, int endlessTakedowns, out ProgressionRules.RunProgressionSummary summary)
+        => AwardProgression(earnedXp, earnedScrap, rivalsWrecked, endlessTakedowns, -1, out summary);
+
+    /// <summary>
+    /// Awards Dispatch XP, Scrap, Cab Mastery XP (when a valid vehicleOption is supplied), and takedown tallies atomically.
+    /// </summary>
+    public static void AwardProgression(int earnedXp, int earnedScrap, int rivalsWrecked, int endlessTakedowns, int vehicleOption, out ProgressionRules.RunProgressionSummary summary)
     {
         RunRecordData current = Load();
         int oldRank = ProgressionRules.ComputeRankFromTotalXp(current.DispatchXp);
@@ -93,12 +117,24 @@ public static class RunRecordManager
         current.Scrap += safeScrap;
         current.LifetimeRivalsWrecked += Math.Max(0, rivalsWrecked);
         current.LifetimeEndlessTakedowns += Math.Max(0, endlessTakedowns);
+        if (vehicleOption >= 0 && vehicleOption < CabPerkRules.VehicleCount && safeXp > 0)
+            current.CabMasteryXp[vehicleOption] += safeXp;
 
         int newRank = ProgressionRules.ComputeRankFromTotalXp(current.DispatchXp);
         current.DispatchRank = newRank;
         Save(current);
 
         summary = new ProgressionRules.RunProgressionSummary(safeXp, safeScrap, current.DispatchXp, oldRank, newRank);
+    }
+
+    public static void RecordSkillDraftPurchased(int count = 1)
+    {
+        if (count <= 0)
+            return;
+
+        RunRecordData current = Load();
+        current.TotalSkillDraftsBought = Math.Max(0, current.TotalSkillDraftsBought) + count;
+        Save(current);
     }
 
     /// <summary>
