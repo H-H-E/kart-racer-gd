@@ -23,5 +23,7 @@
     <Compile Include="../../modes/AchievementCatalog.cs" />
     <Compile Include="../../modes/CosmeticCatalog.cs" />
     <Compile Include="../../modes/LootRollRules.cs" />
+    <Compile Include="../../modes/RaidRules.cs" />
+    <Compile Include="../../modes/MutatorRules.cs" />
   </ItemGroup>
 </Project>

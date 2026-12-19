@@ -85,6 +85,22 @@ public partial class Program
         => AchievementCatalog.DailyContractsJson(dailySeed);
 
     [JSExport]
+    public static bool IsBossShift(int shift)
+        => RaidRules.IsBossShift(shift);
+
+    [JSExport]
+    public static int SelectBossEvent(int runSeed, int shift)
+        => (int)RaidRules.SelectBossEvent(runSeed, shift);
+
+    [JSExport]
+    public static string DailyMutatorsJson(int dailySeed)
+        => MutatorRules.DailyMutatorsJson(dailySeed);
+
+    [JSExport]
+    public static int RaidQuotaForWave(int wave, int playerCount)
+        => RaidRules.RaidQuotaForWave(wave, playerCount);
+
+    [JSExport]
     public static int XpForRank(int rank) => ProgressionRules.XpForNextRank(rank);
 
     [JSExport]

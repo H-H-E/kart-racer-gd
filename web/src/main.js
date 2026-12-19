@@ -22,7 +22,7 @@ function migrateRecords(r){
     distance:Math.max(0,rec.distance||0),
     seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
     fares:Math.max(0,rec.fares||0),
-    schemaVersion:6,
+    schemaVersion:7,
     xp:Math.max(0,rec.xp||0),
     rank:Math.max(1,rec.rank||1),
     scrap:Math.max(0,rec.scrap||0),
@@ -46,6 +46,10 @@ function migrateRecords(r){
     equippedBadge:typeof rec.equippedBadge==='string'?rec.equippedBadge:'badge_rookie_meter',
     goldenFares:Math.max(0,Math.floor(Number(rec.goldenFares)||0)),
     aceRivals:Math.max(0,Math.floor(Number(rec.aceRivals)||0)),
+    bossShifts:Math.max(0,Math.floor(Number(rec.bossShifts)||0)),
+    coopsCleared:Math.max(0,Math.floor(Number(rec.coopsCleared)||0)),
+    dailyCity:rec.dailyCity&&typeof rec.dailyCity==='object'?{...rec.dailyCity}:{},
+    splits:rec.splits&&typeof rec.splits==='object'?{...rec.splits}:{},
   }
 }
 const WEAPON_CATALOG=[

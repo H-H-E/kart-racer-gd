@@ -29,7 +29,7 @@ export function initRoad(g){
   const r=g.config.road
   const startBoost=g.player.masteryLevel>=4?Math.min(1,.35+.35):.35
   Object.assign(g.player,{x:0,z:r.StartZ,hp:r.VehicleHealth,speed:r.OpeningSpeed,boost:startBoost,slipstreamTimer:0,slipstreamGrace:0})
-  g.road={next:0,immune:0,chain:0,draft:0,drift:0,bonusScrap:0,bonusXp:0,neonCells:0,tech:0,lastTechMilestone:0}
+  g.road={next:0,immune:0,chain:0,draft:0,drift:0,bonusScrap:0,bonusXp:0,neonCells:0,tech:0,lastTechMilestone:0,splits:[]}
   g.distance=0;g.multiplier=1;g.speedLimit=r.OpeningSpeed;g.takedowns=0;g.nearMisses=0;g.sector=0
   populate(g)
 }
@@ -37,6 +37,10 @@ export function tickRoad(g,dt){
   const r=g.config.road,s=g.road,p=g.player
   g.time+=dt
   g.distance=Math.max(g.distance,p.z-r.StartZ)
+  if(Array.isArray(s.splits)){
+    const splitIdx=Math.min(80,Math.floor(g.distance/250))
+    while(s.splits.length<splitIdx)s.splits.push(Number(g.time.toFixed(2)))
+  }
   const nextSector=sectorForDistance(g.distance)
   if(nextSector!==g.sector){
     g.sector=nextSector

@@ -61,6 +61,12 @@ public static class RunRecordManager
         public string EquippedBadgeId { get; set; } = "badge_rookie_meter";
         public int GoldenFaresDelivered { get; set; } = 0;
         public int AceRivalsWrecked { get; set; } = 0;
+
+        // Stage 06 (SchemaVersion 7) Boss Shifts, Co-op Raids, Daily City & Endless Pace Splits
+        public int BossShiftsCleared { get; set; } = 0;
+        public int CoopRaidsCleared { get; set; } = 0;
+        public Dictionary<string, int> DailyCityBestBySeed { get; set; } = new();
+        public Dictionary<string, float[]> EndlessSplitsBySeed { get; set; } = new();
     }
 
     private static int[] NormalizeIntArray(int[] raw, int length)

@@ -62,6 +62,10 @@ public static class CosmeticCatalog
         new("badge_highway_ace", CosmeticSlot.Badge, "[ACE]", "#35e7f2", "achievement", "Pacifist Expressway"),
         new("badge_golden_cabby", CosmeticSlot.Badge, "[CROWN]", "#ffd84d", "achievement", "Golden Touch"),
         new("badge_syndicate_slayer", CosmeticSlot.Badge, "[BOSS]", "#ff2d7a", "achievement", "Co-op Raid Clear"),
+
+        new("raid_crimson_chrome", CosmeticSlot.Paint, "Raid Crimson Chrome", "#ff1e4d", "raid", "Co-op Raid Drop"),
+        new("syndicate_siren", CosmeticSlot.Topper, "Syndicate Siren", "#ff1e4d", "raid", "Co-op Raid Drop"),
+        new("boss_aura", CosmeticSlot.Underglow, "Boss Aura", "#ff1e4d", "raid", "Co-op Raid Drop"),
     };
 
     public static CosmeticDef? Find(string id)
