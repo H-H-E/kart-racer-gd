@@ -221,14 +221,14 @@ test('stage 02 nextShift persistence, surge meter, double_fare_rig, bounty_scann
 
 test('stage 03 districts, permits, rival archetypes, heat, interceptor, and highway sectors',()=>{
   assert.equal(classifyDistrict(0,0,180,180),0)
-  assert.equal(classifyDistrict(0,-140,180,180),1)
-  assert.equal(classifyDistrict(-140,0,180,180),2)
+  assert.equal(classifyDistrict(-100,0,180,180),1)
+  assert.equal(classifyDistrict(100,50,180,180),2)
   assert.equal(classifyDistrict(160,0,180,180),3)
   assert.equal(districtBonusRate(0),1.0)
   assert.equal(districtBonusRate(1),1.2)
   assert.equal(districtBonusRate(2),1.25)
   assert.equal(districtBonusRate(3),1.35)
-  assert.equal(pickRivalArchetype(1,2,1),0)
+  assert.equal(pickRivalArchetype(1,0,1),0)
   assert.ok(pickRivalArchetype(2,2,1)>=1)
 
   const g=create(config,'city',20261219,{vehicle:0,rivals:2,permits:['permit_downtown','permit_harbor','permit_docks']},{notice(){},end(){},pit(){}})
@@ -246,7 +246,7 @@ test('stage 03 districts, permits, rival archetypes, heat, interceptor, and high
   rg.countdown=0
   rg.player.z=config.road.StartZ+1100
   tickRoad(rg,1/60)
-  assert.equal(rg.sector,2)
+  assert.equal(rg.sector,1)
 })
 
 

@@ -177,23 +177,24 @@ function archetypeLabel(archetype, groupSize) {
   return 'FARE';
 }
 
-const DISTRICT_NAMES = ['Downtown Core', 'Harbor Front', 'Neon Ringway', 'Old Docks'];
-const PERMIT_BY_DISTRICT = ['permit_downtown', 'permit_harbor', 'permit_ringway', 'permit_docks'];
+const DISTRICT_NAMES = ['DOWNTOWN CORE', 'NEON HARBOR', 'INDUSTRIAL DOCKS', 'LOCKDOWN RINGWAY'];
+const PERMIT_BY_DISTRICT = ['permit_downtown', 'permit_harbor', 'permit_docks', 'permit_ringway'];
 const RIVAL_SPECS = [
-  { id: 0, name: 'Hustler', hp: 80, speedScale: 1.0, ramDmgMult: 1.0, cashMult: 1.0, scrapMult: 1.0, color: 0xf02446 },
-  { id: 1, name: 'Enforcer', hp: 130, speedScale: 1.05, ramDmgMult: 1.4, cashMult: 1.25, scrapMult: 1.25, color: 0xff6b00 },
-  { id: 2, name: 'Gunner', hp: 90, speedScale: 0.95, ramDmgMult: 1.0, cashMult: 1.25, scrapMult: 1.5, color: 0xc026d3 },
-  { id: 3, name: 'Metro Interceptor', hp: 150, speedScale: 1.22, ramDmgMult: 1.25, cashMult: 2.0, scrapMult: 2.0, color: 0x3b82f6 },
+  { id: 0, name: 'Hustler', hp: 80, speedScale: 1.12, ramDmgMult: 0.85, cashMult: 1.0, scrapMult: 1.0, color: 0x19dbe8 },
+  { id: 1, name: 'Enforcer', hp: 150, speedScale: 0.92, ramDmgMult: 1.4, cashMult: 1.2, scrapMult: 2.0, color: 0xff5a1f },
+  { id: 2, name: 'Gunner', hp: 95, speedScale: 1.05, ramDmgMult: 1.0, cashMult: 1.2, scrapMult: 1.0, color: 0xf7cb53 },
+  { id: 3, name: 'Metro Interceptor', hp: 130, speedScale: 1.20, ramDmgMult: 1.25, cashMult: 2.0, scrapMult: 2.0, color: 0x111827 },
 ];
 
 export function classifyDistrict(x, z, maxHalfX = 180, maxHalfZ = 180) {
-  const rx = Math.abs(Number(x) || 0) / Math.max(1, Number(maxHalfX) || 180);
-  const rz = Math.abs(Number(z) || 0) / Math.max(1, Number(maxHalfZ) || 180);
-  const ring = Math.max(rx, rz);
-  if (ring < 0.42) return 0; // Downtown Core
-  if ((Number(z) || 0) < 0 && rz >= rx * 0.85) return 1; // Harbor Front
-  if ((Number(x) || 0) > 0 && ring >= 0.72) return 3; // Old Docks
-  return 2; // Neon Ringway
+  const hx = Math.max(40, Number(maxHalfX) || 180);
+  const hz = Math.max(40, Number(maxHalfZ) || 180);
+  const nx = Number(x) || 0;
+  const nz = Number(z) || 0;
+  if (Math.abs(nx) >= 0.78 * hx || Math.abs(nz) >= 0.78 * hz) return 3; // Ringway
+  if (nx < -0.15 * hx) return 1; // Harbor
+  if (nx > 0.15 * hx && nz > 0) return 2; // Docks
+  return 0; // Downtown
 }
 
 export function districtBonusRate(districtIndex) {
@@ -215,10 +216,10 @@ export function hasPermitForDistrict(g, districtIndex) {
 
 export function pickRivalArchetype(shift, districtIndex, index = 0) {
   const s = Math.max(1, Number(shift) || 1);
-  if (s <= 1) return 0; // Hustler only in Shift 1
-  if (districtIndex === 3 && (index % 2 === 1)) return 2; // Gunner
-  if (s >= 3 && (index % 3 === 2)) return 2; // Gunner
-  if ((index % 2) === 1 || districtIndex === 2) return 1; // Enforcer
+  if (s <= 1 && districtIndex === 0) return 0; // Hustler only in Shift 1 Downtown
+  if (districtIndex === 3) return index % 3 === 0 ? 0 : index % 3 === 1 ? 1 : 2;
+  if (s >= 3 || districtIndex === 2) return index % 3 === 0 ? 0 : index % 3 === 1 ? 1 : 2;
+  if (s === 2 || districtIndex === 1) return index % 2 === 0 ? 0 : 1;
   return 0;
 }
 
@@ -267,7 +268,7 @@ function computePayout(g, fare, panic, styleTip) {
   const hustleMult = fare.meterHustle ? 1.15 : 1;
   const fareDistrict = fare.district | 0;
   const permitMult = hasPermitForDistrict(g, fareDistrict) ? districtBonusRate(fareDistrict) : 1.0;
-  const tipMult = hasPermitForDistrict(g, 1) ? 1.25 : 1.0;
+  const tipMult = hasPermitForDistrict(g, 1) ? 1.20 : 1.0;
   const baseMult = hustleMult * surgeMult * (1 + masteryBonus) * permitMult;
   const thrillTipMult = (p?.vehicle === 2 ? 2.5 : 2.0) * tipMult;
   const vipCleanMult = p?.vehicle === 4 ? 1.25 : 1.0;
@@ -807,7 +808,7 @@ function awardPlayerFare(g) {
   const fDist = clamp(s.activeFare.district | 0, 0, 3);
   if (!Array.isArray(s.districtFares)) s.districtFares = [0, 0, 0, 0];
   s.districtFares[fDist] = (s.districtFares[fDist] || 0) + 1;
-  if (fDist === 3 && hasPermitForDistrict(g, 3)) {
+  if (fDist === 2 && hasPermitForDistrict(g, 2)) {
     s.extraBonusScrap = (s.extraBonusScrap || 0) + 35;
   }
   if (s.activeFare.archetype === 'vip' && (s.panic || 0) <= 0.05) {

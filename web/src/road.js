@@ -22,8 +22,8 @@ function populate(g){
     g.items.push({kind,x:lane(),z:base+r.ChunkLength*.76,active:true})
   }
 }
-const SECTOR_NAMES = ['Neon Causeway', 'Harbor Overpass', 'Skyway Express', 'Midnight Docks'];
-const sectorForDistance = (d) => Math.min(3, Math.floor(Math.max(0, d) / 500));
+const SECTOR_NAMES = ['DOWNTOWN EXPRESSWAY', 'WATERFRONT CAUSEWAY', 'INDUSTRIAL VIADUCT', 'LOCKDOWN TUNNEL'];
+const sectorForDistance = (d) => Math.floor(Math.max(0, d) / 1000) % 4;
 
 export function initRoad(g){
   const r=g.config.road

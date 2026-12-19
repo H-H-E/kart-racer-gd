@@ -35,13 +35,13 @@ function migrateRecords(r){
     interceptorsWrecked:Math.max(0,rec.interceptorsWrecked||0),
   }
 }
-const DISTRICT_NAMES=['Downtown Core','Harbor Front','Neon Ringway','Old Docks']
-const SECTOR_NAMES=['Neon Causeway','Harbor Overpass','Skyway Express','Midnight Docks']
+const DISTRICT_NAMES=['DOWNTOWN CORE','NEON HARBOR','INDUSTRIAL DOCKS','LOCKDOWN RINGWAY']
+const SECTOR_NAMES=['DOWNTOWN EXPRESSWAY','WATERFRONT CAUSEWAY','INDUSTRIAL VIADUCT','LOCKDOWN TUNNEL']
 const PERMIT_CATALOG=[
-  {Id:'permit_downtown',DistrictIndex:0,Name:'Downtown Medallion',RequiredRank:1,ScrapCost:0,PerkSummary:'Base fares in Downtown Core'},
-  {Id:'permit_harbor',DistrictIndex:1,Name:'Harbor Front Permit',RequiredRank:2,ScrapCost:120,PerkSummary:'+20% Harbor fares · +25% tips · +15% drift exit'},
-  {Id:'permit_ringway',DistrictIndex:2,Name:'Neon Ringway Permit',RequiredRank:4,ScrapCost:220,PerkSummary:'+25% Ringway fares · extra rocket spawns'},
-  {Id:'permit_docks',DistrictIndex:3,Name:'Old Docks Permit',RequiredRank:6,ScrapCost:350,PerkSummary:'+35% Docks fares · +35 bonus Scrap per fare'},
+  {Id:'permit_downtown',DistrictIndex:0,Name:'DOWNTOWN STANDARD',RequiredRank:1,ScrapCost:0,PerkSummary:'Core metro fares and Hustler dispatch.'},
+  {Id:'permit_harbor',DistrictIndex:1,Name:'WATERFRONT CONCIERGE',RequiredRank:3,ScrapCost:120,PerkSummary:'+20% Neon Harbor fares, high-VIP rate, +15% wet-drift bonus.'},
+  {Id:'permit_docks',DistrictIndex:2,Name:'NIGHT-HAUL CONTRABAND',RequiredRank:5,ScrapCost:220,PerkSummary:'+25% Industrial Docks express fares, +35 Scrap, extra Docks crates.'},
+  {Id:'permit_ringway',DistrictIndex:3,Name:'LOCKDOWN INTERCEPTOR',RequiredRank:7,ScrapCost:350,PerkSummary:'+35% Ringway fares, extra Rocket pickups & Interceptor bounties.'},
 ]
 const SKILL_CATALOG=[
   {Id:'armor_plating',Name:'ARMOR PLATING',ShortTag:'ARM',Description:'-25% hull damage & crash panic',RequiredRank:1,Cost:200,Consumable:false},
