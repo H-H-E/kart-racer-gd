@@ -246,7 +246,8 @@ function makeCustomer(g, pos) {
   } else if (groupSize >= 2 || roll < 0.80) {
     archetype = 'commuter'; groupSize = Math.max(2, groupSize); loadTime = 2.5;
   }
-  return { distance, wealth, archetype, maxDamage, groupSize, loadTime, baseFare, district };
+  const golden = (g.shift || 1) >= 2 && rng(g) < 0.12;
+  return { distance, wealth, archetype, maxDamage, groupSize, loadTime, baseFare, district, golden };
 }
 
 function hasSkill(g, id) {
@@ -261,6 +262,7 @@ function computePayout(g, fare, panic, styleTip) {
   const distance = fare.distance === 'far' ? 2 : fare.distance === 'moderate' ? 1 : 0;
   const brawlEvents = g?._city?.brawlEvents || 0;
   const rescuedMult = fare.rescued ? (g?.config?.progression?.RescuedFareMultiplier || 1.25) : 1;
+  const goldenMult = fare.golden ? 2.0 : 1.0;
   const p = g?.player;
   const masteryLv = Math.max(1, p?.masteryLevel || 1);
   const masteryBonus = masteryLv >= 5 ? 0.05 : masteryLv >= 2 ? 0.03 : 0;
@@ -269,7 +271,7 @@ function computePayout(g, fare, panic, styleTip) {
   const fareDistrict = fare.district | 0;
   const permitMult = hasPermitForDistrict(g, fareDistrict) ? districtBonusRate(fareDistrict) : 1.0;
   const tipMult = hasPermitForDistrict(g, 1) ? 1.20 : 1.0;
-  const baseMult = hustleMult * surgeMult * (1 + masteryBonus) * permitMult;
+  const baseMult = hustleMult * surgeMult * (1 + masteryBonus) * permitMult * goldenMult;
   const thrillTipMult = (p?.vehicle === 2 ? 2.5 : 2.0) * tipMult;
   const vipCleanMult = p?.vehicle === 4 ? 1.25 : 1.0;
   const hp = Number.isFinite(p?.hp) ? p.hp : 100;

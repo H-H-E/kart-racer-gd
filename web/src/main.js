@@ -22,7 +22,7 @@ function migrateRecords(r){
     distance:Math.max(0,rec.distance||0),
     seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
     fares:Math.max(0,rec.fares||0),
-    schemaVersion:5,
+    schemaVersion:6,
     xp:Math.max(0,rec.xp||0),
     rank:Math.max(1,rec.rank||1),
     scrap:Math.max(0,rec.scrap||0),
@@ -37,6 +37,15 @@ function migrateRecords(r){
     tech:Math.max(0,Math.floor(Number(rec.tech)||0)),
     crafted:rec.crafted&&typeof rec.crafted==='object'?{...rec.crafted}:{},
     startingWeapon:typeof rec.startingWeapon==='string'?rec.startingWeapon:'',
+    achievements:Array.isArray(rec.achievements)?rec.achievements:[],
+    dailySeed:Math.max(0,Math.floor(Number(rec.dailySeed)||0)),
+    dailyProgress:Array.isArray(rec.dailyProgress)?rec.dailyProgress.slice(0,3):[0,0,0],
+    cosmetics:Array.isArray(rec.cosmetics)&&rec.cosmetics.length?rec.cosmetics:['taxi_yellow','midnight_blue','ivory','classic_taxi','topper_none','underglow_none','sparks','badge_rookie_meter'],
+    pityCounter:Math.max(0,Math.floor(Number(rec.pityCounter)||0)),
+    rollNonce:Math.max(0,Math.floor(Number(rec.rollNonce)||0)),
+    equippedBadge:typeof rec.equippedBadge==='string'?rec.equippedBadge:'badge_rookie_meter',
+    goldenFares:Math.max(0,Math.floor(Number(rec.goldenFares)||0)),
+    aceRivals:Math.max(0,Math.floor(Number(rec.aceRivals)||0)),
   }
 }
 const WEAPON_CATALOG=[
@@ -241,9 +250,23 @@ function home(){
   button('Chop Shop',chopShop,false,links)
   button('Online',online,false,links)
   const more=row()
+  button('Challenges',challengesMenu,false,more)
   button('Records',stats,false,more)
   button('Settings',options,false,more)
   info('WASD / Arrows  ·  Space drift  ·  Shift boost')
+}
+function challengesMenu(){
+  setScreen('challenges')
+  const list=config.achievements?.all||[]
+  const owned=Array.isArray(records.achievements)?records.achievements:[]
+  panel.innerHTML='<small>ACHIEVEMENTS &amp; DAILY CONTRACTS</small><h2>CHALLENGES</h2>'
+  info('UNLOCKED '+owned.length+'/'+list.length+'  ·  PITY '+(records.pityCounter||0)+'/8')
+  for(const a of list.slice(0,8)){
+    const id=a.Id||a.id
+    const done=owned.includes(id)
+    info((done?'★ ':'○ ')+(a.Title||a.title)+' — '+(a.Description||a.description))
+  }
+  back()
 }
 function chopShop(){
   setScreen('chop_shop')

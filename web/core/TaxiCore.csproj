@@ -20,5 +20,8 @@
     <Compile Include="../../modes/DistrictRules.cs" />
     <Compile Include="../../modes/RivalArchetypeRules.cs" />
     <Compile Include="../../modes/WeaponCatalog.cs" />
+    <Compile Include="../../modes/AchievementCatalog.cs" />
+    <Compile Include="../../modes/CosmeticCatalog.cs" />
+    <Compile Include="../../modes/LootRollRules.cs" />
   </ItemGroup>
 </Project>

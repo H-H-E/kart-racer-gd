@@ -48,6 +48,19 @@ public static class RunRecordManager
         public int ContrabandTech { get; set; } = 0;
         public Dictionary<string, int> CraftedWeapons { get; set; } = new();
         public string EquippedStartingWeaponId { get; set; } = string.Empty;
+
+        // Stage 05 (SchemaVersion 6) Achievements, Daily Contracts & Full-Fleet Cosmetics
+        public List<string> UnlockedAchievements { get; set; } = new();
+        public int DailyContractSeed { get; set; } = 0;
+        public int[] DailyContractProgress { get; set; } = new int[3];
+        public bool DailyContractRewardClaimed { get; set; } = false;
+        public List<string> UnlockedCosmetics { get; set; } = new(CosmeticCatalog.StarterIds);
+        public int CosmeticPityCounter { get; set; } = 0;
+        public int CosmeticRollNonce { get; set; } = 0;
+        public Dictionary<string, Dictionary<string, string>> EquippedCosmeticsByCab { get; set; } = new();
+        public string EquippedBadgeId { get; set; } = "badge_rookie_meter";
+        public int GoldenFaresDelivered { get; set; } = 0;
+        public int AceRivalsWrecked { get; set; } = 0;
     }
 
     private static int[] NormalizeIntArray(int[] raw, int length)
@@ -216,6 +229,76 @@ public static class RunRecordManager
         if (GetWeaponTier(current, weaponId) < 1)
             return false;
         current.EquippedStartingWeaponId = weaponId.Trim();
+        Save(current);
+        return true;
+    }
+
+    public static bool HasCosmetic(RunRecordData data, string cosmeticId)
+    {
+        if (string.IsNullOrWhiteSpace(cosmeticId)) return false;
+        if (Array.IndexOf(CosmeticCatalog.StarterIds, cosmeticId) >= 0) return true;
+        return data?.UnlockedCosmetics != null && data.UnlockedCosmetics.Contains(cosmeticId);
+    }
+
+    public static bool TryUnlockAchievement(string achievementId, out AchievementCatalog.AchievementDef unlocked)
+    {
+        unlocked = default;
+        var found = AchievementCatalog.Find(achievementId);
+        if (found == null) return false;
+        var current = Load();
+        current.UnlockedAchievements ??= new List<string>();
+        if (current.UnlockedAchievements.Contains(found.Value.Id)) return false;
+
+        current.UnlockedAchievements.Add(found.Value.Id);
+        current.DispatchXp += Math.Max(0, found.Value.XpReward);
+        current.Scrap += Math.Max(0, found.Value.ScrapReward);
+        current.NeonCells += Math.Max(0, found.Value.NeonReward);
+        current.ContrabandTech += Math.Max(0, found.Value.TechReward);
+        current.UnlockedCosmetics ??= new List<string>(CosmeticCatalog.StarterIds);
+        if (!string.IsNullOrEmpty(found.Value.CosmeticRewardId) && !current.UnlockedCosmetics.Contains(found.Value.CosmeticRewardId))
+            current.UnlockedCosmetics.Add(found.Value.CosmeticRewardId);
+        Save(current);
+        unlocked = found.Value;
+        return true;
+    }
+
+    public static LootRollRules.DropOutcome ExecuteCosmeticDropRoll(int seed, bool guaranteeCosmetic = false)
+    {
+        var current = Load();
+        current.UnlockedCosmetics ??= new List<string>(CosmeticCatalog.StarterIds);
+        int nonce = ++current.CosmeticRollNonce;
+        var outcome = LootRollRules.Roll(seed, nonce, current.CosmeticPityCounter, current.UnlockedCosmetics, guaranteeCosmetic);
+        current.CosmeticPityCounter = outcome.NewPityCounter;
+        if (outcome.Kind == "cosmetic" && !string.IsNullOrEmpty(outcome.CosmeticId) && !current.UnlockedCosmetics.Contains(outcome.CosmeticId))
+            current.UnlockedCosmetics.Add(outcome.CosmeticId);
+        current.Scrap += Math.Max(0, outcome.ScrapBonus);
+        current.NeonCells += Math.Max(0, outcome.NeonBonus);
+        current.DispatchXp += Math.Max(0, outcome.XpBonus);
+        Save(current);
+        return outcome;
+    }
+
+    public static bool TryEquipCosmetic(int vehicleOption, string cosmeticId)
+    {
+        var found = CosmeticCatalog.Find(cosmeticId);
+        if (found == null) return false;
+        var current = Load();
+        if (!HasCosmetic(current, found.Value.Id)) return false;
+        if (found.Value.Slot == CosmeticCatalog.CosmeticSlot.Badge)
+        {
+            current.EquippedBadgeId = found.Value.Id;
+        }
+        else
+        {
+            current.EquippedCosmeticsByCab ??= new Dictionary<string, Dictionary<string, string>>();
+            string key = Math.Clamp(vehicleOption, 0, CabPerkRules.VehicleCount - 1).ToString(CultureInfo.InvariantCulture);
+            if (!current.EquippedCosmeticsByCab.TryGetValue(key, out var slotMap))
+            {
+                slotMap = new Dictionary<string, string>(StringComparer.Ordinal);
+                current.EquippedCosmeticsByCab[key] = slotMap;
+            }
+            slotMap[found.Value.Slot.ToString().ToLowerInvariant()] = found.Value.Id;
+        }
         Save(current);
         return true;
     }

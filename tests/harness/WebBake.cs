@@ -89,6 +89,8 @@ public partial class WebBake : Node
                 districts=new { names=DistrictRules.DistrictNames, sectorNames=DistrictRules.HighwaySectorNames, maxHalfX, maxHalfZ },
                 rivalArchetypes=RivalArchetypeRules.All,
                 weapons=new { ammoReloadCost=WeaponCatalog.AmmoReloadCost, craftables=WeaponCatalog.Craftables },
+                achievements=new { all=AchievementCatalog.All, dailyTemplates=AchievementCatalog.DailyTemplates },
+                cosmetics=new { all=CosmeticCatalog.All, goldenFareChance=LootRollRules.GoldenFareChance, aceRivalChance=LootRollRules.AceRivalChance, pityThreshold=LootRollRules.PityThreshold },
                 cars=Kart.VehicleArchetypes.Select((v,i)=>new {v.Name,v.Subtitle,v.MaxSpeed,v.Acceleration,v.SteeringSpeed,
                     v.DriftChargeMultiplier,v.PanicDampener, unlock=VehicleUnlocks.Get(i)}),
                 roads=new { xs=intersections.Select(v=>v.X).Distinct().Order(), zs=intersections.Select(v=>v.Z).Distinct().Order() },

@@ -77,6 +77,14 @@ public partial class Program
         => WeaponCatalog.WeaponStatsJson(id, tier);
 
     [JSExport]
+    public static string RollCosmeticDropJson(int seed, int nonce, int pity, string ownedCsv, bool guaranteeCosmetic)
+        => LootRollRules.RollJson(seed, nonce, pity, ownedCsv, guaranteeCosmetic);
+
+    [JSExport]
+    public static string DailyContractsJson(int dailySeed)
+        => AchievementCatalog.DailyContractsJson(dailySeed);
+
+    [JSExport]
     public static int XpForRank(int rank) => ProgressionRules.XpForNextRank(rank);
 
     [JSExport]
