@@ -53,6 +53,22 @@ public partial class Program
     public static float SurgeMultiplier(int streak) => SkillCatalog.SurgeMultiplier(streak);
 
     [JSExport]
+    public static int ClassifyDistrict(float x, float z, float maxHalfX, float maxHalfZ)
+        => (int)DistrictRules.Classify(x, z, maxHalfX, maxHalfZ);
+
+    [JSExport]
+    public static int SelectHighwaySector(float distanceMeters)
+        => DistrictRules.SelectHighwaySector(distanceMeters);
+
+    [JSExport]
+    public static float DistrictBonusRate(int districtIndex, bool hasPermit)
+        => DistrictRules.DistrictFareMultiplier(districtIndex, hasPermit);
+
+    [JSExport]
+    public static int PickRivalArchetype(int shift, int districtIndex, float roll)
+        => (int)RivalArchetypeRules.PickForShiftAndDistrict(shift, districtIndex, roll);
+
+    [JSExport]
     public static int XpForRank(int rank) => ProgressionRules.XpForNextRank(rank);
 
     [JSExport]

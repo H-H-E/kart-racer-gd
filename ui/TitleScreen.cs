@@ -82,6 +82,7 @@ void fragment(){
         var utility = new HBoxContainer();
         utility.AddThemeConstantOverride("separation", 12);
         actions.AddChild(utility);
+        utility.AddChild(RunButton("PermitsButton", "PERMITS", () => ShowScreen(ShellScreen.Permits), true));
         utility.AddChild(RunButton("MainSettingsButton", "SETTINGS", () => OpenSettings("main"), true));
         utility.AddChild(RunButton("CreditsButton", "CREDITS", OpenCredits, true));
 

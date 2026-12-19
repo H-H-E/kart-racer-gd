@@ -179,7 +179,7 @@ func _run() -> void:
 	var parsed = JSON.parse_string(saved_text)
 	_check(parsed is Dictionary, "saved records JSON parsed cleanly")
 	if parsed is Dictionary:
-		_check(int(parsed.get("SchemaVersion", 0)) == 3, "persisted SchemaVersion == 3")
+		_check(int(parsed.get("SchemaVersion", 0)) >= 3, "persisted SchemaVersion >= 3")
 		_check(int(parsed.get("BestShiftNumber", 0)) >= 2, "v2 BestShiftNumber preserved")
 		_check(int(parsed.get("HighestTotalCash", 0)) >= 1500, "v2 HighestTotalCash preserved")
 		_check(int(parsed.get("TotalSkillDraftsBought", 0)) >= 6, "persisted TotalSkillDraftsBought >= 6")

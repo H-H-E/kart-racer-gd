@@ -22,26 +22,36 @@ function populate(g){
     g.items.push({kind,x:lane(),z:base+r.ChunkLength*.76,active:true})
   }
 }
+const SECTOR_NAMES = ['Neon Causeway', 'Harbor Overpass', 'Skyway Express', 'Midnight Docks'];
+const sectorForDistance = (d) => Math.min(3, Math.floor(Math.max(0, d) / 500));
+
 export function initRoad(g){
   const r=g.config.road
   const startBoost=g.player.masteryLevel>=4?Math.min(1,.35+.35):.35
   Object.assign(g.player,{x:0,z:r.StartZ,hp:r.VehicleHealth,speed:r.OpeningSpeed,boost:startBoost,slipstreamTimer:0,slipstreamGrace:0})
-  g.road={next:0,immune:0,chain:0,draft:0,drift:0}
-  g.distance=0;g.multiplier=1;g.speedLimit=r.OpeningSpeed;g.takedowns=0;g.nearMisses=0
+  g.road={next:0,immune:0,chain:0,draft:0,drift:0,bonusScrap:0,bonusXp:0}
+  g.distance=0;g.multiplier=1;g.speedLimit=r.OpeningSpeed;g.takedowns=0;g.nearMisses=0;g.sector=0
   populate(g)
 }
 export function tickRoad(g,dt){
   const r=g.config.road,s=g.road,p=g.player
   g.time+=dt
   g.distance=Math.max(g.distance,p.z-r.StartZ)
+  const nextSector=sectorForDistance(g.distance)
+  if(nextSector!==g.sector){
+    g.sector=nextSector
+    g.notice(`SECTOR: ${SECTOR_NAMES[nextSector].toUpperCase()}`,'near')
+  }
+  const sectorScoreMult=1+g.sector*.1
+  const sectorBoostMult=1+g.sector*.08
   const difficulty=Math.min(1,g.distance/(r.ChunkLength*r.EscalationChunks))
   g.speedLimit=r.OpeningSpeed+difficulty*(r.MaxSpeed-r.OpeningSpeed)
-  g.score+=dt*p.speed*g.multiplier
+  g.score+=dt*p.speed*g.multiplier*sectorScoreMult
   s.immune-=dt;s.chain-=dt
   if(s.chain<0)g.multiplier=Math.max(1,g.multiplier-r.ChainDecayPerSecond*dt)
   function award(label,value,boost){
-    p.boost=Math.min(1,p.boost+boost)
-    g.score+=value*g.multiplier
+    p.boost=Math.min(1,p.boost+boost*sectorBoostMult)
+    g.score+=value*g.multiplier*sectorScoreMult
     g.multiplier=Math.min(r.MaxMultiplier,Math.floor(g.multiplier)+1)
     s.chain=r.ChainWindowSeconds;g.notice(label,'near')
   }
@@ -75,6 +85,8 @@ export function tickRoad(g,dt){
     if(Math.abs(dz)<2.6 && dx<1.53 && s.immune<=0){
       if(rival && (p.boosting||p.drifting)){
         award('Takedown',120,r.BoostAwardTakedown);g.takedowns=(g.takedowns||0)+1;c.z=p.z-44;c.x=-p.x
+        s.bonusScrap=(s.bonusScrap||0)+Math.round(5*g.sector)
+        s.bonusXp=(s.bonusXp||0)+10*g.sector
       }else if((p.vehicle===1 && dx>1.25) || (p.slipstreamGrace||0)>0){
         c.z=p.z-12
       }else{

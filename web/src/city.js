@@ -177,9 +177,56 @@ function archetypeLabel(archetype, groupSize) {
   return 'FARE';
 }
 
+const DISTRICT_NAMES = ['Downtown Core', 'Harbor Front', 'Neon Ringway', 'Old Docks'];
+const PERMIT_BY_DISTRICT = ['permit_downtown', 'permit_harbor', 'permit_ringway', 'permit_docks'];
+const RIVAL_SPECS = [
+  { id: 0, name: 'Hustler', hp: 80, speedScale: 1.0, ramDmgMult: 1.0, cashMult: 1.0, scrapMult: 1.0, color: 0xf02446 },
+  { id: 1, name: 'Enforcer', hp: 130, speedScale: 1.05, ramDmgMult: 1.4, cashMult: 1.25, scrapMult: 1.25, color: 0xff6b00 },
+  { id: 2, name: 'Gunner', hp: 90, speedScale: 0.95, ramDmgMult: 1.0, cashMult: 1.25, scrapMult: 1.5, color: 0xc026d3 },
+  { id: 3, name: 'Metro Interceptor', hp: 150, speedScale: 1.22, ramDmgMult: 1.25, cashMult: 2.0, scrapMult: 2.0, color: 0x3b82f6 },
+];
+
+export function classifyDistrict(x, z, maxHalfX = 180, maxHalfZ = 180) {
+  const rx = Math.abs(Number(x) || 0) / Math.max(1, Number(maxHalfX) || 180);
+  const rz = Math.abs(Number(z) || 0) / Math.max(1, Number(maxHalfZ) || 180);
+  const ring = Math.max(rx, rz);
+  if (ring < 0.42) return 0; // Downtown Core
+  if ((Number(z) || 0) < 0 && rz >= rx * 0.85) return 1; // Harbor Front
+  if ((Number(x) || 0) > 0 && ring >= 0.72) return 3; // Old Docks
+  return 2; // Neon Ringway
+}
+
+export function districtBonusRate(districtIndex) {
+  switch (districtIndex | 0) {
+    case 1: return 1.20;
+    case 2: return 1.25;
+    case 3: return 1.35;
+    default: return 1.0;
+  }
+}
+
+export function hasPermitForDistrict(g, districtIndex) {
+  const d = districtIndex | 0;
+  if (d <= 0) return true;
+  const permitId = PERMIT_BY_DISTRICT[d];
+  const permits = g?.player?.permits;
+  return Array.isArray(permits) && permits.includes(permitId);
+}
+
+export function pickRivalArchetype(shift, districtIndex, index = 0) {
+  const s = Math.max(1, Number(shift) || 1);
+  if (s <= 1) return 0; // Hustler only in Shift 1
+  if (districtIndex === 3 && (index % 2 === 1)) return 2; // Gunner
+  if (s >= 3 && (index % 3 === 2)) return 2; // Gunner
+  if ((index % 2) === 1 || districtIndex === 2) return 1; // Enforcer
+  return 0;
+}
+
 function makeCustomer(g, pos) {
   const c = cfg(g);
   const d = dist2(pos.x, pos.z, 0, 0);
+  const dims = g?.config?.districts || {};
+  const district = classifyDistrict(pos.x, pos.z, dims.maxHalfX || 180, dims.maxHalfZ || 180);
   let distance = 'near';
   let wealth = 'low';
   let maxDamage = 80;
@@ -198,7 +245,7 @@ function makeCustomer(g, pos) {
   } else if (groupSize >= 2 || roll < 0.80) {
     archetype = 'commuter'; groupSize = Math.max(2, groupSize); loadTime = 2.5;
   }
-  return { distance, wealth, archetype, maxDamage, groupSize, loadTime, baseFare };
+  return { distance, wealth, archetype, maxDamage, groupSize, loadTime, baseFare, district };
 }
 
 function hasSkill(g, id) {
@@ -218,8 +265,11 @@ function computePayout(g, fare, panic, styleTip) {
   const masteryBonus = masteryLv >= 5 ? 0.05 : masteryLv >= 2 ? 0.03 : 0;
   const surgeMult = hasSkill(g, 'surge_meter') ? [1, 1.25, 1.5, 2][clamp(p?.surgeStreak || 0, 0, 3)] : 1;
   const hustleMult = fare.meterHustle ? 1.15 : 1;
-  const baseMult = hustleMult * surgeMult * (1 + masteryBonus);
-  const thrillTipMult = p?.vehicle === 2 ? 2.5 : 2.0;
+  const fareDistrict = fare.district | 0;
+  const permitMult = hasPermitForDistrict(g, fareDistrict) ? districtBonusRate(fareDistrict) : 1.0;
+  const tipMult = hasPermitForDistrict(g, 1) ? 1.25 : 1.0;
+  const baseMult = hustleMult * surgeMult * (1 + masteryBonus) * permitMult;
+  const thrillTipMult = (p?.vehicle === 2 ? 2.5 : 2.0) * tipMult;
   const vipCleanMult = p?.vehicle === 4 ? 1.25 : 1.0;
   const hp = Number.isFinite(p?.hp) ? p.hp : 100;
   const battleScarredRate = p?.vehicle === 5 ? Math.min(3, Math.floor((100 - clamp(hp, 0, 100)) / 25)) * 0.1 : 0;
@@ -228,7 +278,7 @@ function computePayout(g, fare, panic, styleTip) {
     finalPayout: fareFn(
       distance,
       fare.groupSize,
-      Math.floor(styleTip || 0),
+      Math.floor((styleTip || 0) * tipMult),
       panic,
       fare.archetype === 'vip',
       fare.archetype === 'thrill',
@@ -254,18 +304,26 @@ function ensurePlayerCar(g) {
 
 function makeRival(g, index) {
   const spawn = pickSpawnIntersection(g, index + 1);
-  const palettes = [0x3552ec, 0xef3856, 0x37d67a, 0xff8a00, 0x9a4dff, 0x00d4ff];
+  const dims = g?.config?.districts || {};
+  const district = classifyDistrict(spawn.x, spawn.z, dims.maxHalfX || 180, dims.maxHalfZ || 180);
+  const archetype = pickRivalArchetype(g.shift || 1, district, index);
+  const spec = RIVAL_SPECS[archetype] || RIVAL_SPECS[0];
   return {
     x: spawn.x,
     z: spawn.z,
     yaw: 0,
     speed: 0,
-    hp: 100,
+    hp: spec.hp,
+    maxHp: spec.hp,
     boost: 0,
     drifting: false,
     vehicle: 0,
     kind: 'rival',
-    color: palettes[index % palettes.length],
+    archetype,
+    speedScale: spec.speedScale,
+    ramDmgMult: spec.ramDmgMult,
+    gunnerCd: 2.0 + index * 0.5,
+    color: spec.color,
     stunTimer: 0,
     lastAttacker: null,
     lastAttackTime: 0,
@@ -337,14 +395,18 @@ function syncPickupItems(g) {
   const s = g._city;
   g.items = (g.items || []).filter(it => it.kind !== 'pickup_marker' && it.kind !== 'dropoff_marker');
   for (const p of s.pickups) {
+    const dIdx = p.district | 0;
+    const permitReq = !hasPermitForDistrict(g, dIdx);
+    const baseLabel = p.rescued
+      ? `★ RESCUED ${archetypeLabel(p.archetype, p.groupSize)}`
+      : `${archetypeLabel(p.archetype, p.groupSize)} ${p.distance.toUpperCase()}`;
     g.items.push({
       x: p.pos.x, z: p.pos.z, kind: 'pickup_marker', active: true,
       pickupId: p.id, wealth: p.wealth, archetype: p.archetype, distance: p.distance,
       groupSize: p.groupSize, maxDamage: p.maxDamage, color: wealthColor(p.wealth),
+      district: dIdx, permitRequired: permitReq,
       rescued: !!p.rescued,
-      label: p.rescued
-        ? `★ RESCUED ${archetypeLabel(p.archetype, p.groupSize)}`
-        : `${archetypeLabel(p.archetype, p.groupSize)} ${p.distance.toUpperCase()}`,
+      label: permitReq ? `PERMIT REQ · ${DISTRICT_NAMES[dIdx] || ''}` : baseLabel,
     });
   }
   for (const [ownerId, d] of Object.entries(s.dropoffs)) {
@@ -452,6 +514,13 @@ function resetShiftState(g) {
   s.hasArmor = false;
   s.rerolls = 0;
   s.scannerBonusScrap = 0;
+  s.currentDistrict = 0;
+  s.districtFares = [0, 0, 0, 0];
+  s.heat = 0;
+  s.interceptorCd = 0;
+  s.interceptorsWrecked = 0;
+  s.extraBonusScrap = 0;
+  s.extraBonusXp = 0;
 
   g.items = [];
   g.target = null;
@@ -463,6 +532,8 @@ function resetShiftState(g) {
   g.time = 0;
   g.countdown = s.countdown;
   g.shiftState = s.phase;
+  g.currentDistrict = 0;
+  g.heat = 0;
   g.quota = c.WinningCashTarget + ((Math.max(1, g.shift || 1) - 1) * c.EndlessQuotaStep);
 
   ensurePlayerCar(g);
@@ -477,6 +548,8 @@ function resetShiftState(g) {
   p.nitroCharges = 0;
   p.weapon = null;
   p.skills = Array.isArray(p.skills) ? p.skills : [];
+  p.permits = Array.isArray(p.permits) && p.permits.length ? p.permits : ['permit_downtown'];
+  p.empSlowTimer = 0;
   p.trunkFares = [];
   p.fareCrashed = false;
   p.lastDropoffTime = -1e9;
@@ -543,6 +616,13 @@ export function initCity(g) {
     hasArmor: false,
     rerolls: 0,
     scannerBonusScrap: 0,
+    currentDistrict: 0,
+    districtFares: [0, 0, 0, 0],
+    heat: 0,
+    interceptorCd: 0,
+    interceptorsWrecked: 0,
+    extraBonusScrap: 0,
+    extraBonusXp: 0,
     pendingNextShift: false,
     rivals() { return (g.cars || []).filter(car => car && car.kind === 'rival'); },
   };
@@ -724,6 +804,12 @@ function awardPlayerFare(g) {
   if (dist === 'far') s.farFares = (s.farFares || 0) + 1;
   else if (dist === 'moderate') s.modFares = (s.modFares || 0) + 1;
   else s.nearFares = (s.nearFares || 0) + 1;
+  const fDist = clamp(s.activeFare.district | 0, 0, 3);
+  if (!Array.isArray(s.districtFares)) s.districtFares = [0, 0, 0, 0];
+  s.districtFares[fDist] = (s.districtFares[fDist] || 0) + 1;
+  if (fDist === 3 && hasPermitForDistrict(g, 3)) {
+    s.extraBonusScrap = (s.extraBonusScrap || 0) + 35;
+  }
   if (s.activeFare.archetype === 'vip' && (s.panic || 0) <= 0.05) {
     s.cleanVips = (s.cleanVips || 0) + 1;
   }
@@ -868,6 +954,7 @@ export function applyCrash(g, severity = 1) {
   if (Number.isFinite(p.hp)) p.hp = clamp(p.hp - actualDmg, 0, 100);
   p.fareCrashed = true;
   p.surgeStreak = 0;
+  addCityHeat(g, 15);
   g.notice('Crash!', 'crash');
   if (p.hp <= 0) {
     p.hp = 100;
@@ -879,6 +966,52 @@ export function applyCrash(g, severity = 1) {
     const spawn = nearestIntersection(g, 0, 0);
     p.x = spawn.x; p.z = spawn.z; p.speed = 0;
     g.notice('Wrecked! Tow to depot (-$50)', 'crash');
+  }
+}
+
+export function spawnMetroInterceptor(g) {
+  if (!g?._city || g.mode === 'online') return null;
+  const existing = (g.cars || []).find(c => c && c.isInterceptor);
+  if (existing) return existing;
+  const p = ensurePlayerCar(g);
+  const spec = RIVAL_SPECS[3];
+  const car = {
+    x: p.x + 28,
+    z: p.z - 28,
+    yaw: 0,
+    speed: 0,
+    hp: spec.hp,
+    maxHp: spec.hp,
+    boost: 0,
+    drifting: false,
+    vehicle: 0,
+    kind: 'rival',
+    archetype: 3,
+    isInterceptor: true,
+    speedScale: spec.speedScale,
+    ramDmgMult: spec.ramDmgMult,
+    empCd: 2.0,
+    color: spec.color,
+    stunTimer: 0,
+    lastAttacker: null,
+    lastAttackTime: 0,
+    _ramCooldown: 0,
+    ai: { state: 'seek_pickup', target: null, route: [], routeIndex: 0, boarding: 0, settle: 0, fare: null, pickupId: null },
+  };
+  g.cars.push(car);
+  g.notice?.('METRO INTERCEPTOR INBOUND!', 'warning');
+  return car;
+}
+
+export function addCityHeat(g, amount) {
+  if (!g?._city || g.mode === 'online') return;
+  const s = g._city;
+  if ((g.shift || 1) < 2 && (s.currentDistrict | 0) === 0) return;
+  s.heat = clamp((s.heat || 0) + Math.max(0, Number(amount) || 0), 0, 100);
+  g.heat = s.heat;
+  if (s.heat >= 100 && (s.interceptorCd || 0) <= 0) {
+    spawnMetroInterceptor(g);
+    s.interceptorCd = 20;
   }
 }
 
@@ -1051,13 +1184,16 @@ function updateCratesAndArcade(g, dt) {
     const cd = Math.hypot(p.x - b.x, p.z - b.z);
     if (cd <= 4.5) {
       b.active = false;
-      g.score = (g.score || 0) + bountyCash;
+      const effCash = b.cashOverride > 0 ? Math.round(b.cashOverride * scannerMult) : bountyCash;
+      const effScrap = Math.round(baseBountyScrap * (b.scrapMult || 1) * scannerMult);
+      g.score = (g.score || 0) + effCash;
       g.cash = g.score;
-      g.total = (g.total || 0) + bountyCash;
+      g.total = (g.total || 0) + effCash;
       p.boost = Math.min(1, (p.boost || 0) + bountyBoost);
       s.bountiesCollected = (s.bountiesCollected || 0) + 1;
-      s.scannerBonusScrap = (s.scannerBonusScrap || 0) + Math.max(0, bountyScrap - baseBountyScrap);
-      g.notice(`Bounty +$${bountyCash} · +${bountyScrap} Scrap`, 'cash');
+      s.scannerBonusScrap = (s.scannerBonusScrap || 0) + Math.max(0, effScrap - baseBountyScrap);
+      if (b.bonusXp > 0) s.extraBonusXp = (s.extraBonusXp || 0) + b.bonusXp;
+      g.notice(`Bounty +$${effCash} · +${effScrap} Scrap`, 'cash');
       const quota = c.WinningCashTarget + ((Math.max(1, g.shift || 1) - 1) * c.EndlessQuotaStep);
       if (g.mode !== 'online' && g.score >= quota) completeShift(g);
     }
@@ -1196,9 +1332,22 @@ export function damageRival(g, r, amount, attacker) {
     const wreckX = r.x;
     const wreckZ = r.z;
     const stolenFare = r.ai?.fare || null;
-    const bounty = { kind: 'bounty', x: wreckX, z: wreckZ, active: true, ttl: 15 };
+    const spec = RIVAL_SPECS[r.archetype | 0] || RIVAL_SPECS[0];
+    const isInterceptor = !!r.isInterceptor;
+    const bounty = {
+      kind: 'bounty', x: wreckX, z: wreckZ, active: true, ttl: 15,
+      cashOverride: isInterceptor ? 250 : Math.round((g.config?.progression?.BountyCashReward || 125) * spec.cashMult),
+      scrapMult: spec.scrapMult,
+      bonusXp: isInterceptor ? 150 : 0,
+      isInterceptor,
+    };
     s.bounties.push(bounty);
     g.items.push(bounty);
+    if (r.archetype === 2) {
+      const wep = { x: wreckX + 2.0, z: wreckZ - 2.0, kind: 'weapon', active: true, amount: 1 };
+      s.arcade.push(wep);
+      g.items.push(wep);
+    }
     if (stolenFare) {
       s.pickups.push({
         id: ++s.pickupSerial,
@@ -1214,11 +1363,22 @@ export function damageRival(g, r, amount, attacker) {
       });
       syncPickupItems(g);
     }
+    s.rivalsWrecked = (s.rivalsWrecked || 0) + 1;
+    recordBrawl(g);
+    if (isInterceptor) {
+      s.interceptorsWrecked = (s.interceptorsWrecked || 0) + 1;
+      s.heat = 0;
+      g.heat = 0;
+      g.cars = g.cars.filter(c => c !== r);
+      g.notice('INTERCEPTOR WRECKED! HEAT CLEARED', 'crash');
+      return;
+    }
+    addCityHeat(g, 40);
     const spawnSlot = Math.max(1, s.rivals().indexOf(r) + 1);
     const spawn = pickSpawnIntersection(g, spawnSlot);
     r.x = spawn.x;
     r.z = spawn.z;
-    r.hp = 100;
+    r.hp = r.maxHp || spec.hp;
     r.speed = 0;
     r.stunTimer = 4.0;
     if (r.ai) {
@@ -1231,14 +1391,13 @@ export function damageRival(g, r, amount, attacker) {
       r.ai.route = [];
       r.ai.routeIndex = 0;
     }
-    s.rivalsWrecked = (s.rivalsWrecked || 0) + 1;
-    recordBrawl(g);
     g.notice('RIVAL WRECKED! BOUNTY DROPPED', 'crash');
   }
 }
 
 function updateRivals(g, dt) {
   const s = g._city;
+  const p = ensurePlayerCar(g);
   const rivals = s.rivals();
   for (const r of rivals) {
     r._ramCooldown = Math.max(0, (r._ramCooldown || 0) - dt);
@@ -1247,13 +1406,44 @@ function updateRivals(g, dt) {
       r.speed = (r.speed || 0) * Math.max(0, 1 - 5 * dt);
       continue;
     }
-    rivalThink(g, r);
-    rivalDrive(g, r, dt);
-    rivalInteract(g, r, dt);
+    const arch = r.archetype | 0;
+    if (arch === 1 || r.isInterceptor) {
+      // Enforcer / Metro Interceptor actively chase the player
+      if (r.ai) {
+        r.ai.target = { x: p.x, z: p.z };
+        r.ai.route = [{ x: p.x, z: p.z }];
+        r.ai.routeIndex = 0;
+      }
+      rivalDrive(g, r, dt);
+      if (r.isInterceptor) {
+        r.empCd = Math.max(0, (r.empCd || 0) - dt);
+        if (dist2(r.x, r.z, p.x, p.z) < 8 && r.empCd <= 0) {
+          r.empCd = 5.0;
+          if (!tryConsumeAutoFlare(g)) {
+            p.empSlowTimer = Math.max(p.empSlowTimer || 0, 1.5);
+            g.notice?.('EMP SLOWED!', 'warning');
+          }
+        }
+      }
+    } else {
+      rivalThink(g, r);
+      rivalDrive(g, r, dt);
+      rivalInteract(g, r, dt);
+      if (arch === 2) {
+        // Gunner fires periodically when within range
+        r.gunnerCd = Math.max(0, (r.gunnerCd || 0) - dt);
+        if (r.gunnerCd <= 0 && dist2(r.x, r.z, p.x, p.z) < 35) {
+          r.gunnerCd = 3.5;
+          if (!tryConsumeAutoFlare(g)) {
+            applyCrash(g, 0.7);
+            g.notice?.('GUNNER HIT!', 'crash');
+          }
+        }
+      }
+    }
   }
 
   // Rival-vs-player collision (simple circle push + ram/panic/damage).
-  const p = ensurePlayerCar(g);
   const hasRammingPlow = hasSkill(g, 'ramming_plow');
   const steelBumper = p.vehicle === 1;
   for (const r of rivals) {
@@ -1291,7 +1481,8 @@ function updateRivals(g, dt) {
       if (rel > 4) {
         if (p.cooldown > 0) continue;
         p.cooldown = 0.75;
-        const crashSev = clamp(rel / 10, 0.3, 1.5) * (ramTriggered && hasRammingPlow ? 0.5 : 1);
+        const archMult = r.ramDmgMult || 1.0;
+        const crashSev = clamp(rel / 10, 0.3, 1.5) * archMult * (ramTriggered && hasRammingPlow ? 0.5 : 1);
         applyCrash(g, crashSev);
         g.notice('Rival hit!', 'crash');
       }
@@ -1326,6 +1517,17 @@ export function tickCity(g, dt) {
   updateCountdownAndTimer(g, step);
 
   if (g._city.phase === 'active') {
+    const p = ensurePlayerCar(g);
+    const dims = g?.config?.districts || {};
+    const dIdx = classifyDistrict(p.x, p.z, dims.maxHalfX || 180, dims.maxHalfZ || 180);
+    if (dIdx !== g._city.currentDistrict) {
+      g._city.currentDistrict = dIdx;
+      g.currentDistrict = dIdx;
+      g.notice?.(`ENTERING ${(DISTRICT_NAMES[dIdx] || '').toUpperCase()}`, 'near');
+    }
+    g._city.heat = Math.max(0, (g._city.heat || 0) - 4 * step);
+    g.heat = g._city.heat;
+    g._city.interceptorCd = Math.max(0, (g._city.interceptorCd || 0) - step);
     updatePlayerBoardingAndDropoff(g, step);
     updatePanic(g, step);
     updateRepairShop(g, step);
@@ -1349,4 +1551,7 @@ export function tickCity(g, dt) {
   syncDerived(g);
 }
 
-export default { initCity, tickCity, applyCrash, damageRival, recordBrawl, tryConsumeAutoFlare };
+export default {
+  initCity, tickCity, applyCrash, damageRival, recordBrawl, tryConsumeAutoFlare,
+  classifyDistrict, districtBonusRate, pickRivalArchetype, addCityHeat, spawnMetroInterceptor,
+};

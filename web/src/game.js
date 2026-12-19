@@ -1,4 +1,4 @@
-import { initCity,tickCity,applyCrash,damageRival,recordBrawl } from './city.js'
+import { initCity,tickCity,applyCrash,damageRival,recordBrawl,addCityHeat } from './city.js'
 import { initRoad,tickRoad } from './road.js'
 
 export const highway=g=>g.mode==='road'||g.mode==='daily'
@@ -9,10 +9,11 @@ export function create(config,mode,seed,settings,events){
   let state=seed>>>0
   const rng=()=>((state=Math.imul(1664525,state)+1013904223>>>0)/4294967296)
   const masteryLevel=Math.max(1,settings.masteryLevel||1)
+  const permits=Array.isArray(settings.permits)&&settings.permits.length?[...settings.permits]:['permit_downtown']
   const player={x:config.roads.xs[Math.floor(config.roads.xs.length/2)],z:config.roads.zs[1],yaw:0,speed:0,turn:0,hp:100,boost:0,drifting:false,
     vehicle:settings.vehicle,kind:'player',color:0xffcc00,slip:0,
-    skills:[],surgeStreak:0,fareCrashed:false,autoFlare:false,trunkFares:[],lastDropoffTime:-1e9,
-    slipstreamTimer:0,slipstreamGrace:0,masteryLevel,_capSec:0,_nearMissCd:0}
+    skills:[],permits,surgeStreak:0,fareCrashed:false,autoFlare:false,trunkFares:[],lastDropoffTime:-1e9,
+    slipstreamTimer:0,slipstreamGrace:0,empSlowTimer:0,masteryLevel,_capSec:0,_nearMissCd:0}
   const g={mode,seed,config,player,cars:[player],roads:config.roads,blocks:config.blocks,items:[],rng,
     rivals:mode==='online'?0:settings.rivals,time:0,shift:1,remaining:180,total:0,cash:0,score:0,quota:0,input:{},_progressionBanked:false,...events}
   if(highway(g)){initRoad(g);g.countdown=3}
@@ -24,7 +25,7 @@ export function create(config,mode,seed,settings,events){
 }
 
 export function nextShift(g){
-  const {hp,armor,boost,radar,skills,surgeStreak,weapon,masteryLevel}=g.player
+  const {hp,armor,boost,radar,skills,permits,surgeStreak,weapon,masteryLevel}=g.player
   g.shift++
   g.cars=[g.player]
   g.items=[]
@@ -32,11 +33,12 @@ export function nextShift(g){
   g._progressionBanked=false
   initCity(g)
   const keptSkills=Array.isArray(skills)?[...skills]:[]
+  const keptPermits=Array.isArray(permits)&&permits.length?[...permits]:['permit_downtown']
   Object.assign(g.player,{
     hp,armor,boost,radar,turn:0,slip:0,
-    skills:keptSkills,surgeStreak:surgeStreak||0,fareCrashed:false,
+    skills:keptSkills,permits:keptPermits,surgeStreak:surgeStreak||0,fareCrashed:false,
     autoFlare:keptSkills.includes('auto_flare'),trunkFares:[],weapon:weapon?{...weapon}:null,
-    slipstreamTimer:0,slipstreamGrace:0,masteryLevel:masteryLevel||1,_capSec:0,_nearMissCd:0
+    slipstreamTimer:0,slipstreamGrace:0,empSlowTimer:0,masteryLevel:masteryLevel||1,_capSec:0,_nearMissCd:0
   })
   if(g._city){
     g._city.rerolls=0
@@ -112,6 +114,7 @@ function fire(g,dt){
     damageRival(g,hit,p.weapon.type==='rocket'?45:25,'player')
     recordBrawl(g)
   }
+  if(!highway(g))addCityHeat(g,25)
   p.reload=reloadDelay
   if((p.weapon.ammo=(p.weapon.ammo??1)-1)<=0)p.weapon=null
   g.notice(hit?'Rival hit':'Missed','fire')
@@ -128,6 +131,7 @@ export function tick(g,dt,forces){
   }
   p.slipstreamTimer=Math.max(0,(p.slipstreamTimer||0)-dt)
   p.slipstreamGrace=Math.max(0,(p.slipstreamGrace||0)-dt)
+  p.empSlowTimer=Math.max(0,(p.empSlowTimer||0)-dt)
   p._nearMissCd=Math.max(0,(p._nearMissCd||0)-dt)
   if(!road && p.vehicle===3 && p._nearMissCd<=0 && Math.abs(p.speed)>=14){
     for(const c of g.cars){
@@ -149,14 +153,17 @@ export function tick(g,dt,forces){
   if(boost && !p.boosting)g.notice('Nitrous','boost')
   p.boosting=g.isBoosting=boost
   if(boost)p.boost=Math.max(0,p.boost-dt*r.BoostConsumePerSecond)
-  const top=(road?g.speedLimit||r.OpeningSpeed:car.MaxSpeed)*(p.slipstreamTimer>0?1.18:1)
-  const accel=braking?k.BrakeForce:gas>0?car.Acceleration:k.ReverseAcceleration
+  const empSpeed=p.empSlowTimer>0?.65:1
+  const empAccel=p.empSlowTimer>0?.70:1
+  const top=(road?g.speedLimit||r.OpeningSpeed:car.MaxSpeed)*(p.slipstreamTimer>0?1.18:1)*empSpeed
+  const accel=(braking?k.BrakeForce:gas>0?car.Acceleration:k.ReverseAcceleration)*empAccel
   const limit=gas<0?k.MaxReverseSpeed:top*(boost?r.BoostSpeedFactor:1)
   p.speed+=dt*(forces.Drive(p.speed,gas,limit,accel*(boost?r.BoostAccelerationFactor:1),k.SpeedLimitApproachRange,braking)-p.speed*k.RollingDrag)
   if(road)p.speed=Math.max(7,p.speed)
   const drift=i.drift && Math.abs(i.steer)>k.DriftSteeringThreshold && p.speed>k.MinDriftSpeed
   if(!drift && p.drifting && p.charge>.14){
-    const exitScale=p.vehicle===2?1.2:1
+    const harborDrift=(!road && Array.isArray(p.permits) && p.permits.includes('permit_harbor'))?1.15:1
+    const exitScale=(p.vehicle===2?1.2:1)*harborDrift
     p.speed+=p.charge*k.DriftExitAcceleration*exitScale
     p.boost=Math.min(1,p.boost+p.charge*.32+(p.vehicle===2?.25:0))
     g.notice('Drift boost','boost')

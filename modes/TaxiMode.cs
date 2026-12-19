@@ -47,6 +47,8 @@ public partial class TaxiMode : Node3D
     public event Action<int, int, int> ScoreboardChanged; // peerId, score, rank
     public event Action<int, Vector3> CheckpointChanged;  // index, position (reused for active destination)
     public event Action<double, bool, int> MatchStateChanged; // timeRemaining, matchActive, winnerPeerId
+    public event Action<int> DistrictChanged;
+    public event Action<string> AlertBannerRequested;
 
     [Export] public double MatchDurationSeconds = 180.0;
     [Export] public double CountdownSeconds = 3.0;
@@ -58,8 +60,6 @@ public partial class TaxiMode : Node3D
     private readonly Dictionary<int, int> _scores = new(); // peerId -> cash earned
     private readonly List<PickupZone> _activeZones = new();
     private const int MaxActiveCustomers = 5;
-    // Match state is slow-changing, so it goes out on a heartbeat rather than every physics
-    // frame. Phase changes still broadcast a reliable full state immediately.
     private const double MatchStateHeartbeatSeconds = 0.2;
     private double _matchStateHeartbeat;
     private int _pickupZoneCounter = 0;
@@ -74,19 +74,18 @@ public partial class TaxiMode : Node3D
     private int _totalRunCash;
     private int _lastShiftCash;
 
-    // Track active drop-off destinations per player: peerId -> destination position
     private readonly Dictionary<int, Vector3> _playerDestinations = new();
-    // Track active drop-off area nodes per player: peerId -> Area3D node
     private readonly Dictionary<int, Area3D> _playerDropoffAreas = new();
     private readonly Dictionary<int, Kart> _settlingDropoffs = new();
     private readonly Dictionary<int, float> _dropoffSettleSeconds = new();
     private readonly List<WeaponPickup> _activeWeaponPickups = new();
     private readonly List<BumperCrate> _activeBumperCrates = new();
+    private readonly List<EndlessRoadHazard> _activeDistrictRamps = new();
     private readonly List<BountyCrate> _activeBounties = new();
     private const float DropoffSettleDuration = 0.5f;
     private const float DropoffSettleSpeed = 2.2f;
 
-    // Stage 01 run telemetry & delta progression bookmarks
+    // Stage 01 & Stage 03 telemetry / progression bookmarks
     private int _nearFaresRun;
     private int _modFaresRun;
     private int _farFaresRun;
@@ -96,6 +95,13 @@ public partial class TaxiMode : Node3D
     private int _bountiesCollectedRun;
     private int _rivalsWreckedRun;
     private int _cratesBrokenRun;
+    private int _clearedShiftsRun;
+    private int _scannerBonusScrapRun;
+    private int _extraBonusScrapRun;
+    private int _extraBonusXpRun;
+    private int _interceptorsWreckedRun;
+    private readonly int[] _districtFaresRun = new int[DistrictRules.DistrictCount];
+    private readonly int[] _bankedDistrictFares = new int[DistrictRules.DistrictCount];
     private int _bankedNearFares;
     private int _bankedModFares;
     private int _bankedFarFares;
@@ -104,11 +110,56 @@ public partial class TaxiMode : Node3D
     private int _bankedBounties;
     private int _bankedCrates;
     private int _bankedRivalsWrecked;
+    private int _bankedScannerScrap;
+    private int _bankedExtraScrap;
+    private int _bankedExtraXp;
+    private int _bankedInterceptorsWrecked;
+    private readonly bool[] _cachedPermits = { true, false, false, false };
+    private float _interceptorCooldown;
 
     public ProgressionRules.RunProgressionSummary LastProgressionSummary { get; private set; }
     public int RivalsWreckedRun => _rivalsWreckedRun;
     public int FaresDeliveredRun => _nearFaresRun + _modFaresRun + _farFaresRun;
     public int StyleTipsRun => _styleTipsRun;
+    public int CurrentPlayerDistrict { get; private set; }
+    public float CityHeat { get; private set; }
+    public int InterceptorsWreckedRun => _interceptorsWreckedRun;
+
+    public bool HasLocalPermitForDistrict(int districtIndex)
+        => districtIndex <= 0 || (districtIndex < _cachedPermits.Length && _cachedPermits[districtIndex]);
+
+    public void RefreshPermitCache()
+    {
+        var records = RunRecordManager.Load();
+        for (int i = 0; i < DistrictRules.DistrictCount; i++)
+            _cachedPermits[i] = RunRecordManager.HasPermitForDistrict(records, i);
+    }
+
+    public bool IsHeatActive()
+        => _shiftNumber >= 3 || (CurrentPlayerDistrict == (int)DistrictRules.DistrictId.Ringway && HasLocalPermitForDistrict(3));
+
+    public void AddCityHeat(float amount)
+    {
+        if (amount <= 0.0f || _phase != MatchPhase.Active || !IsHeatActive())
+            return;
+
+        CityHeat = Mathf.Clamp(CityHeat + amount, 0.0f, 100.0f);
+        TryTriggerInterceptor();
+    }
+
+    private void TryTriggerInterceptor()
+    {
+        if (CityHeat < 100.0f || _interceptorCooldown > 0.0f || GameManager.Instance == null || GameManager.Instance.HasActiveInterceptor)
+            return;
+
+        Kart localKart = GameManager.Instance.GetKart(1);
+        Vector3 nearPos = localKart != null && GodotObject.IsInstanceValid(localKart) ? localKart.GlobalPosition : Vector3.Zero;
+        if (GameManager.Instance.SpawnMetroInterceptor(nearPos))
+        {
+            AudioManager.Instance?.PlayLocal(AudioManager.Cue.Warning);
+            AlertBannerRequested?.Invoke("LOCKDOWN INTERCEPTOR INBOUND!");
+        }
+    }
 
     public override void _Ready()
     {
@@ -147,7 +198,9 @@ public partial class TaxiMode : Node3D
         if (_phase != MatchPhase.Active)
             return;
 
-        UpdateDropoffSettles((float)delta);
+        float dt = (float)delta;
+        UpdateDistrictAndHeat(dt);
+        UpdateDropoffSettles(dt);
 
         _timeRemaining = Math.Max(0.0, _timeRemaining - delta);
         if (_timeRemaining <= 0.0)
@@ -159,6 +212,28 @@ public partial class TaxiMode : Node3D
         }
         else
             BroadcastMatchStateIfDue(delta);
+    }
+
+    private void UpdateDistrictAndHeat(float dt)
+    {
+        Kart localKart = GameManager.Instance?.GetKart(1);
+        if (localKart != null && GodotObject.IsInstanceValid(localKart) && TrackBuilder.Instance != null)
+        {
+            Vector3 pos = localKart.GlobalPosition;
+            int district = (int)DistrictRules.Classify(pos.X, pos.Z, TrackBuilder.Instance.MaxHalfX, TrackBuilder.Instance.MaxHalfZ);
+            if (district != CurrentPlayerDistrict)
+            {
+                CurrentPlayerDistrict = district;
+                DistrictChanged?.Invoke(district);
+            }
+        }
+
+        _interceptorCooldown = Mathf.Max(0.0f, _interceptorCooldown - dt);
+        bool hasInterceptor = GameManager.Instance?.HasActiveInterceptor ?? false;
+        if (CityHeat >= 100.0f && _interceptorCooldown <= 0.0f && !hasInterceptor && IsHeatActive())
+            TryTriggerInterceptor();
+        else if (!hasInterceptor && CityHeat > 0.0f)
+            CityHeat = Mathf.Max(0.0f, CityHeat - DistrictRules.HeatDecayPerSec * dt);
     }
 
     public override void _Process(double delta)
@@ -195,6 +270,10 @@ public partial class TaxiMode : Node3D
         if (!Multiplayer.IsServer())
             return;
 
+        RefreshPermitCache();
+        CurrentPlayerDistrict = 0;
+        CityHeat = 0.0f;
+        _interceptorCooldown = 0.0f;
         _scores.Clear();
         _playerDestinations.Clear();
         ClearDropoffAreas();
@@ -232,6 +311,9 @@ public partial class TaxiMode : Node3D
         _currentCashQuota = WinningCashTarget;
         _totalRunCash = 0;
         _lastShiftCash = 0;
+        CurrentPlayerDistrict = 0;
+        CityHeat = 0.0f;
+        _interceptorCooldown = 0.0f;
         ResetRunTelemetry();
         _scores.Clear();
         _playerDestinations.Clear();
@@ -410,29 +492,40 @@ public partial class TaxiMode : Node3D
         var intersections = TrackBuilder.Instance.IntersectionPositions;
         var usedPositions = new List<Vector3>();
         int count = 0;
+        bool ringwayPermit = HasLocalPermitForDistrict((int)DistrictRules.DistrictId.Ringway);
+        bool docksPermit = HasLocalPermitForDistrict((int)DistrictRules.DistrictId.Docks);
+        int extraRingwayRockets = 0;
+
         foreach (var pos in intersections)
         {
-            if (pos.Length() > 55.0f && count < 6)
+            int district = (int)DistrictRules.Classify(pos.X, pos.Z, TrackBuilder.Instance.MaxHalfX, TrackBuilder.Instance.MaxHalfZ);
+            bool spawnBaseline = pos.Length() > 55.0f && count < 6;
+            bool spawnRingwayExtra = !spawnBaseline && ringwayPermit && district == (int)DistrictRules.DistrictId.Ringway && extraRingwayRockets < 2;
+            if (spawnBaseline || spawnRingwayExtra)
             {
                 var weapon = new WeaponPickup
                 {
-                    Name = $"WeaponPickup_{count}",
-                    WeaponType = count % 2 == 0 ? GameManager.WeaponClass.Rocket : GameManager.WeaponClass.Assault,
+                    Name = $"WeaponPickup_{count + extraRingwayRockets}",
+                    WeaponType = (spawnRingwayExtra || count % 2 == 0) ? GameManager.WeaponClass.Rocket : GameManager.WeaponClass.Assault,
                     Position = pos + Vector3.Up * 0.1f
                 };
                 AddChild(weapon);
                 _activeWeaponPickups.Add(weapon);
                 usedPositions.Add(pos);
-                count++;
+                if (spawnBaseline) count++;
+                else extraRingwayRockets++;
             }
         }
 
         int crateCount = 0;
+        int docksRamps = 0;
         foreach (var pos in intersections)
         {
-            if (crateCount >= 4)
-                break;
-            if (pos.Length() < 90.0f)
+            int district = (int)DistrictRules.Classify(pos.X, pos.Z, TrackBuilder.Instance.MaxHalfX, TrackBuilder.Instance.MaxHalfZ);
+            bool docksExtraCrate = docksPermit && district == (int)DistrictRules.DistrictId.Docks && crateCount < 6;
+            if (crateCount >= 4 && !docksExtraCrate)
+                continue;
+            if (pos.Length() < 90.0f && !docksExtraCrate)
                 continue;
 
             bool blocked = false;
@@ -460,6 +553,16 @@ public partial class TaxiMode : Node3D
             _activeBumperCrates.Add(crate);
             usedPositions.Add(pos);
             crateCount++;
+
+            if (docksPermit && district == (int)DistrictRules.DistrictId.Docks && docksRamps < 2)
+            {
+                var ramp = new EndlessRoadHazard { Name = $"DocksRamp_{docksRamps}" };
+                ramp.Configure(EndlessRoadHazard.HazardKind.Ramp);
+                AddChild(ramp);
+                ramp.Position = pos + new Vector3(3.2f, 0.02f, 0.0f);
+                _activeDistrictRamps.Add(ramp);
+                docksRamps++;
+            }
         }
     }
 
@@ -478,6 +581,13 @@ public partial class TaxiMode : Node3D
                 c.QueueFree();
         }
         _activeBumperCrates.Clear();
+
+        foreach (var r in _activeDistrictRamps)
+        {
+            if (IsInstanceValid(r))
+                r.QueueFree();
+        }
+        _activeDistrictRamps.Clear();
     }
 
     public void ClearBountyCrates()
@@ -597,6 +707,11 @@ public partial class TaxiMode : Node3D
         if (available.Count == 0) return false;
 
         Vector3 spawnPos = available[GD.RandRange(0, available.Count - 1)];
+        int district = TrackBuilder.Instance != null
+            ? (int)DistrictRules.Classify(spawnPos.X, spawnPos.Z, TrackBuilder.Instance.MaxHalfX, TrackBuilder.Instance.MaxHalfZ)
+            : 0;
+        bool hasPermit = HasLocalPermitForDistrict(district);
+
         float dist = spawnPos.Length();
         GameManager.CustomerDistance customerDist;
         GameManager.CustomerWealth customerWealth;
@@ -623,9 +738,21 @@ public partial class TaxiMode : Node3D
             maxDmg = 30;
         }
 
+        if (hasPermit && district == (int)DistrictRules.DistrictId.Ringway && customerWealth < GameManager.CustomerWealth.High)
+        {
+            customerWealth = GameManager.CustomerWealth.High;
+            customerDist = GameManager.CustomerDistance.Far;
+            maxDmg = 35;
+        }
+        else if (!hasPermit && district > 0 && customerWealth == GameManager.CustomerWealth.High)
+        {
+            customerWealth = GameManager.CustomerWealth.Medium;
+        }
+
         GameManager.CustomerArchetype archetype = GameManager.CustomerArchetype.Standard;
         float archetypeRoll = (float)GD.RandRange(0.0, 1.0);
-        if (customerWealth == GameManager.CustomerWealth.High || archetypeRoll < 0.25f)
+        float vipThreshold = hasPermit && district == (int)DistrictRules.DistrictId.Harbor ? 0.55f : 0.25f;
+        if (customerWealth == GameManager.CustomerWealth.High || archetypeRoll < vipThreshold)
         {
             archetype = GameManager.CustomerArchetype.VIP;
             maxDmg = 25;
@@ -653,6 +780,8 @@ public partial class TaxiMode : Node3D
             MaxAcceptableDamage = maxDmg,
             GroupSize = groupSize,
             LoadTime = loadTime,
+            DistrictIndex = district,
+            RequiresPermitBadge = !hasPermit && district > 0,
             Position = spawnPos + Vector3.Up * 0.1f
         };
 
@@ -1001,11 +1130,8 @@ public partial class TaxiMode : Node3D
         BroadcastFullState();
     }
 
-    private int _clearedShiftsRun;
     private int _recordsFaresBanked;
     private int _recordsTipsBanked;
-    private int _scannerBonusScrapRun;
-    private int _bankedScannerScrap;
 
     private void ResetRunTelemetry()
     {
@@ -1020,6 +1146,11 @@ public partial class TaxiMode : Node3D
         _cratesBrokenRun = 0;
         _clearedShiftsRun = 0;
         _scannerBonusScrapRun = 0;
+        _extraBonusScrapRun = 0;
+        _extraBonusXpRun = 0;
+        _interceptorsWreckedRun = 0;
+        Array.Clear(_districtFaresRun, 0, _districtFaresRun.Length);
+        Array.Clear(_bankedDistrictFares, 0, _bankedDistrictFares.Length);
         _bankedNearFares = 0;
         _bankedModFares = 0;
         _bankedFarFares = 0;
@@ -1029,6 +1160,9 @@ public partial class TaxiMode : Node3D
         _bankedCrates = 0;
         _bankedRivalsWrecked = 0;
         _bankedScannerScrap = 0;
+        _bankedExtraScrap = 0;
+        _bankedExtraXp = 0;
+        _bankedInterceptorsWrecked = 0;
         _recordsFaresBanked = 0;
         _recordsTipsBanked = 0;
         LastProgressionSummary = default;
@@ -1048,21 +1182,23 @@ public partial class TaxiMode : Node3D
         if (passenger.Archetype == GameManager.CustomerArchetype.VIP && panic < 25.0f)
             _cleanVipRun++;
 
+        int dIdx = Math.Clamp(passenger.DistrictIndex, 0, DistrictRules.DistrictCount - 1);
+        _districtFaresRun[dIdx]++;
+        if (dIdx == (int)DistrictRules.DistrictId.Docks && HasLocalPermitForDistrict(dIdx))
+            _extraBonusScrapRun += DistrictRules.DocksExpressBonusScrap;
+
         _styleTipsRun += Math.Max(0, breakdown.StyleTip);
         _highestSingleFareRun = Math.Max(_highestSingleFareRun, breakdown.FinalPayout);
     }
 
-    public void RecordBountyCollected(int peerId, bool hasScanner = false)
+    public void RecordBountyCollected(int peerId, int extraScrap = 0, int bonusXp = 0)
     {
         if (!Multiplayer.IsServer() || peerId != 1)
             return;
 
         _bountiesCollectedRun++;
-        if (hasScanner)
-        {
-            int bonus = Math.Max(0, Mathf.RoundToInt(ProgressionRules.BountyScrapReward * 1.5f) - ProgressionRules.BountyScrapReward);
-            _scannerBonusScrapRun += bonus;
-        }
+        _extraBonusScrapRun += Math.Max(0, extraScrap);
+        _extraBonusXpRun += Math.Max(0, bonusXp);
     }
 
     public void OnRivalWrecked(int rivalPeerId, int attackerPeerId, Vector3 wreckPos, GameManager.CustomerData? stolenPassenger)
@@ -1071,15 +1207,53 @@ public partial class TaxiMode : Node3D
             return;
 
         if (attackerPeerId == 1)
+        {
             _rivalsWreckedRun++;
+            AddCityHeat(DistrictRules.HeatWreckGain);
+        }
+
+        Kart wreckedKart = GameManager.Instance?.GetKart(rivalPeerId);
+        var archetype = wreckedKart != null && GodotObject.IsInstanceValid(wreckedKart)
+            ? wreckedKart.RivalArchetype
+            : RivalArchetypeRules.RivalArchetype.Hustler;
+        if (rivalPeerId == GameManager.InterceptorPeerId)
+            archetype = RivalArchetypeRules.RivalArchetype.MetroInterceptor;
+        var spec = RivalArchetypeRules.Get(archetype);
+
+        bool isInterceptor = archetype == RivalArchetypeRules.RivalArchetype.MetroInterceptor;
+        if (isInterceptor)
+        {
+            _interceptorsWreckedRun++;
+            CityHeat = 0.0f;
+            _interceptorCooldown = DistrictRules.InterceptorCooldownSeconds;
+            AlertBannerRequested?.Invoke("INTERCEPTOR WRECKED! HEAT CLEARED");
+        }
 
         var bounty = new BountyCrate
         {
             Name = $"BountyCrate_{rivalPeerId}_{Time.GetTicksMsec()}",
+            CashOverride = isInterceptor
+                ? DistrictRules.InterceptorCashBounty
+                : Mathf.RoundToInt(ProgressionRules.BountyCashReward * spec.CashMultiplier),
+            ScrapMultiplier = spec.ScrapMultiplier,
+            BonusXp = isInterceptor ? DistrictRules.InterceptorXpBounty : 0,
+            IsInterceptorBounty = isInterceptor,
             Position = new Vector3(wreckPos.X, 0.1f, wreckPos.Z)
         };
         AddChild(bounty);
         _activeBounties.Add(bounty);
+
+        if (archetype == RivalArchetypeRules.RivalArchetype.Gunner)
+        {
+            var drop = new WeaponPickup
+            {
+                Name = $"GunnerDrop_{rivalPeerId}_{Time.GetTicksMsec()}",
+                WeaponType = GameManager.WeaponClass.Rocket,
+                Position = new Vector3(wreckPos.X + 1.4f, 0.1f, wreckPos.Z)
+            };
+            AddChild(drop);
+            _activeWeaponPickups.Add(drop);
+        }
 
         if (stolenPassenger.HasValue)
             SpawnRescuedPickupZone(wreckPos, stolenPassenger.Value);
@@ -1130,6 +1304,7 @@ public partial class TaxiMode : Node3D
             GroupSize = Math.Max(1, stolen.GroupSize),
             LoadTime = 0.8f,
             IsRescuedFare = true,
+            DistrictIndex = stolen.DistrictIndex,
             Position = bestPos + Vector3.Up * 0.1f
         };
         AddChild(rescuedZone);
@@ -1146,11 +1321,23 @@ public partial class TaxiMode : Node3D
         int dCrates = Math.Max(0, _cratesBrokenRun - _bankedCrates);
         int dRivals = Math.Max(0, _rivalsWreckedRun - _bankedRivalsWrecked);
         int dScannerScrap = Math.Max(0, _scannerBonusScrapRun - _bankedScannerScrap);
+        int dExtraScrap = Math.Max(0, _extraBonusScrapRun - _bankedExtraScrap);
+        int dExtraXp = Math.Max(0, _extraBonusXpRun - _bankedExtraXp);
+        int dInterceptors = Math.Max(0, _interceptorsWreckedRun - _bankedInterceptorsWrecked);
+        var dDistricts = new int[DistrictRules.DistrictCount];
+        bool hasDistrictDelta = false;
+        for (int i = 0; i < DistrictRules.DistrictCount; i++)
+        {
+            dDistricts[i] = Math.Max(0, _districtFaresRun[i] - _bankedDistrictFares[i]);
+            if (dDistricts[i] > 0) hasDistrictDelta = true;
+            _bankedDistrictFares[i] = _districtFaresRun[i];
+        }
+
         int shiftStart = _bankedClearedShifts + 1;
         int shiftEnd = _clearedShiftsRun;
 
-        int xp = ProgressionRules.ComputeCityRunXp(dNear, dMod, dFar, dCleanVip, shiftStart, shiftEnd, dBounties, dCrates);
-        int scrap = ProgressionRules.ComputeCityRunScrap(shiftStart, shiftEnd, dBounties, dCrates) + dScannerScrap;
+        int xp = ProgressionRules.ComputeCityRunXp(dNear, dMod, dFar, dCleanVip, shiftStart, shiftEnd, dBounties, dCrates) + dExtraXp;
+        int scrap = ProgressionRules.ComputeCityRunScrap(shiftStart, shiftEnd, dBounties, dCrates) + dScannerScrap + dExtraScrap;
 
         if (xp > 0 || scrap > 0 || dRivals > 0)
         {
@@ -1164,6 +1351,9 @@ public partial class TaxiMode : Node3D
             LastProgressionSummary = new ProgressionRules.RunProgressionSummary(0, 0, data.DispatchXp, data.DispatchRank, data.DispatchRank);
         }
 
+        if (hasDistrictDelta || dInterceptors > 0)
+            RunRecordManager.RecordDistrictProgress(dDistricts, dInterceptors);
+
         _bankedNearFares = _nearFaresRun;
         _bankedModFares = _modFaresRun;
         _bankedFarFares = _farFaresRun;
@@ -1172,6 +1362,9 @@ public partial class TaxiMode : Node3D
         _bankedCrates = _cratesBrokenRun;
         _bankedRivalsWrecked = _rivalsWreckedRun;
         _bankedScannerScrap = _scannerBonusScrapRun;
+        _bankedExtraScrap = _extraBonusScrapRun;
+        _bankedExtraXp = _extraBonusXpRun;
+        _bankedInterceptorsWrecked = _interceptorsWreckedRun;
         _bankedClearedShifts = _clearedShiftsRun;
     }
 

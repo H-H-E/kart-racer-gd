@@ -1,4 +1,5 @@
 using Godot;
+using System;
 
 /// <summary>
 /// Bounty drop spawned when a player wrecks a Rival in Downtown Shift.
@@ -10,6 +11,11 @@ public partial class BountyCrate : Area3D
     public const float LifetimeSeconds = 15.0f;
     public const float MagnetRadius = 5.5f;
     public const float CollectRadius = 4.5f;
+
+    [Export] public int CashOverride = 0;
+    [Export] public float ScrapMultiplier = 1.0f;
+    [Export] public int BonusXp = 0;
+    [Export] public bool IsInterceptorBounty = false;
 
     private Node3D _visual;
     private float _remainingLifetime = LifetimeSeconds;
@@ -29,8 +35,8 @@ public partial class BountyCrate : Area3D
         _visual = new Node3D { Name = "Visual" };
         AddChild(_visual);
 
-        Color gold = new(1.0f, 0.82f, 0.16f);
-        Color cyan = new(0.10f, 0.92f, 1.0f);
+        Color gold = IsInterceptorBounty ? new Color(1.0f, 0.25f, 0.45f) : new(1.0f, 0.82f, 0.16f);
+        Color cyan = IsInterceptorBounty ? new Color(0.20f, 0.55f, 1.0f) : new(0.10f, 0.92f, 1.0f);
 
         var diamond = new MeshInstance3D
         {
@@ -65,10 +71,11 @@ public partial class BountyCrate : Area3D
         };
         _visual.AddChild(ring);
 
+        int previewCash = CashOverride > 0 ? CashOverride : ProgressionRules.BountyCashReward;
         _visual.AddChild(new Label3D
         {
             Name = "BountyLabel",
-            Text = $"BOUNTY +${ProgressionRules.BountyCashReward}",
+            Text = IsInterceptorBounty ? $"INTERCEPTOR +${previewCash}" : $"BOUNTY +${previewCash}",
             Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             NoDepthTest = true,
             FontSize = 30,
@@ -158,23 +165,23 @@ public partial class BountyCrate : Area3D
         _collected = true;
         int peerId = kart.OwnerPeerId;
         bool hasScanner = GameManager.Instance?.HasSkill(peerId, "bounty_scanner") ?? false;
-        int cashReward = hasScanner
-            ? Mathf.RoundToInt(ProgressionRules.BountyCashReward * 1.5f)
-            : ProgressionRules.BountyCashReward;
-        int scrapReward = hasScanner
-            ? Mathf.RoundToInt(ProgressionRules.BountyScrapReward * 1.5f)
-            : ProgressionRules.BountyScrapReward;
+        int baseCash = CashOverride > 0 ? CashOverride : ProgressionRules.BountyCashReward;
+        int cashReward = hasScanner ? Mathf.RoundToInt(baseCash * 1.5f) : baseCash;
+        float scrapMult = MathF.Max(1.0f, ScrapMultiplier) * (hasScanner ? 1.5f : 1.0f);
+        int scrapReward = Mathf.RoundToInt(ProgressionRules.BountyScrapReward * scrapMult);
+        int extraScrap = Math.Max(0, scrapReward - ProgressionRules.BountyScrapReward);
 
         GameManager.Instance?.AwardPayout(peerId, cashReward);
         TaxiMode.Instance?.AddCashScore(peerId, cashReward);
         GameManager.Instance?.TryGrantNitrous(peerId, 1, 3);
-        TaxiMode.Instance?.RecordBountyCollected(peerId, hasScanner);
+        TaxiMode.Instance?.RecordBountyCollected(peerId, extraScrap, BonusXp);
 
         if (kart.IsLocalPlayer)
         {
             AudioManager.Instance?.PlayLocal(AudioManager.Cue.Cash, -1.0f, 1.08f);
+            string xpTag = BonusXp > 0 ? $" • +{BonusXp} XP" : "";
             RetroNeonCabShell.Instance?.TriggerFloatingCash(
-                $"+${cashReward} BOUNTY • +{scrapReward} SCRAP",
+                $"+${cashReward} BOUNTY • +{scrapReward} SCRAP{xpTag}",
                 new Color(1.0f, 0.84f, 0.2f));
         }
         else

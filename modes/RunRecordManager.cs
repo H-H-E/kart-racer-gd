@@ -37,11 +37,16 @@ public static class RunRecordManager
         // Stage 02 (SchemaVersion 3) Cab Mastery & Pit Stop draft tracking
         public int[] CabMasteryXp { get; set; } = new int[CabPerkRules.VehicleCount];
         public int TotalSkillDraftsBought { get; set; } = 0;
+
+        // Stage 03 (SchemaVersion 4) Dispatcher Permits, Districts & Rival Factions
+        public List<string> UnlockedPermits { get; set; } = new() { "permit_downtown" };
+        public int[] DistrictFaresDelivered { get; set; } = new int[DistrictRules.DistrictCount];
+        public int LifetimeInterceptorsWrecked { get; set; } = 0;
     }
 
-    private static int[] NormalizeMasteryArray(int[] raw)
+    private static int[] NormalizeIntArray(int[] raw, int length)
     {
-        var result = new int[CabPerkRules.VehicleCount];
+        var result = new int[length];
         if (raw == null)
             return result;
 
@@ -49,6 +54,22 @@ public static class RunRecordManager
         for (int i = 0; i < count; i++)
             result[i] = Math.Max(0, raw[i]);
 
+        return result;
+    }
+
+    private static List<string> NormalizePermits(List<string> raw)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal) { "permit_downtown" };
+        var result = new List<string> { "permit_downtown" };
+        if (raw != null)
+        {
+            foreach (string id in raw)
+            {
+                string trimmed = id?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(trimmed) && PermitCatalog.Find(trimmed) != null && set.Add(trimmed))
+                    result.Add(trimmed);
+            }
+        }
         return result;
     }
 
@@ -75,8 +96,11 @@ public static class RunRecordManager
                 data.LifetimeRivalsWrecked = Math.Max(0, data.LifetimeRivalsWrecked);
                 data.LifetimeEndlessTakedowns = Math.Max(0, data.LifetimeEndlessTakedowns);
                 data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
+                data.LifetimeInterceptorsWrecked = Math.Max(0, data.LifetimeInterceptorsWrecked);
             }
-            data.CabMasteryXp = NormalizeMasteryArray(data.CabMasteryXp);
+            data.CabMasteryXp = NormalizeIntArray(data.CabMasteryXp, CabPerkRules.VehicleCount);
+            data.UnlockedPermits = NormalizePermits(data.UnlockedPermits);
+            data.DistrictFaresDelivered = NormalizeIntArray(data.DistrictFaresDelivered, DistrictRules.DistrictCount);
             data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
             return data;
         }
@@ -89,8 +113,11 @@ public static class RunRecordManager
     public static void Save(RunRecordData data)
     {
         data.SchemaVersion = ProgressionRules.CurrentSchemaVersion;
-        data.CabMasteryXp = NormalizeMasteryArray(data.CabMasteryXp);
+        data.CabMasteryXp = NormalizeIntArray(data.CabMasteryXp, CabPerkRules.VehicleCount);
+        data.UnlockedPermits = NormalizePermits(data.UnlockedPermits);
+        data.DistrictFaresDelivered = NormalizeIntArray(data.DistrictFaresDelivered, DistrictRules.DistrictCount);
         data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
+        data.LifetimeInterceptorsWrecked = Math.Max(0, data.LifetimeInterceptorsWrecked);
         data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
         using var file = FileAccess.Open(ResolvedRecordsFilePath, FileAccess.ModeFlags.Write);
         if (file == null)
@@ -98,6 +125,48 @@ public static class RunRecordManager
 
         string json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
         file.StoreString(json);
+    }
+
+    public static bool HasPermit(RunRecordData data, string permitId)
+    {
+        if (string.IsNullOrWhiteSpace(permitId))
+            return false;
+        if (permitId == "permit_downtown")
+            return true;
+        return data?.UnlockedPermits != null && data.UnlockedPermits.Contains(permitId);
+    }
+
+    public static bool HasPermitForDistrict(RunRecordData data, int districtIndex)
+    {
+        if (districtIndex <= 0)
+            return true;
+        return HasPermit(data, PermitCatalog.ForDistrict(districtIndex).Id);
+    }
+
+    public static bool TryUnlockPermit(string permitId)
+    {
+        RunRecordData current = Load();
+        if (!PermitCatalog.CanUnlock(permitId, current.DispatchRank, current.Scrap, current.UnlockedPermits))
+            return false;
+
+        PermitCatalog.PermitDef def = PermitCatalog.Find(permitId)!.Value;
+        current.Scrap = Math.Max(0, current.Scrap - def.ScrapCost);
+        current.UnlockedPermits.Add(def.Id);
+        Save(current);
+        return true;
+    }
+
+    public static void RecordDistrictProgress(int[] districtFaresDelta, int interceptorsWreckedDelta)
+    {
+        RunRecordData current = Load();
+        if (districtFaresDelta != null)
+        {
+            int count = Math.Min(districtFaresDelta.Length, DistrictRules.DistrictCount);
+            for (int i = 0; i < count; i++)
+                current.DistrictFaresDelivered[i] += Math.Max(0, districtFaresDelta[i]);
+        }
+        current.LifetimeInterceptorsWrecked += Math.Max(0, interceptorsWreckedDelta);
+        Save(current);
     }
 
     public static void AwardProgression(int earnedXp, int earnedScrap, int rivalsWrecked, int endlessTakedowns, out ProgressionRules.RunProgressionSummary summary)

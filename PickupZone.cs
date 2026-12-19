@@ -11,6 +11,8 @@ public partial class PickupZone : Area3D
     [Export] public int GroupSize = 1;
     [Export] public float LoadTime = 5.0f;
     [Export] public bool IsRescuedFare = false;
+    [Export] public int DistrictIndex = 0;
+    [Export] public bool RequiresPermitBadge = false;
 
     private readonly List<Kart> _overlappingKarts = new();
     private readonly Dictionary<int, float> _boardingTimers = new();
@@ -125,6 +127,8 @@ public partial class PickupZone : Area3D
                 _ => "FARE"
             };
         string subBadge = IsRescuedFare ? $"{wealthSymbols} • 1.25x" : $"{wealthSymbols} • {distanceBadge}";
+        if (RequiresPermitBadge && DistrictIndex > 0)
+            subBadge = $"{subBadge}\nPERMIT REQ ({DistrictRules.GetDistrictName(DistrictIndex)})";
 
         var hologramLabel = new Label3D
         {
@@ -134,7 +138,7 @@ public partial class PickupZone : Area3D
             NoDepthTest = true,
             FontSize = 32,
             PixelSize = 0.020f,
-            Modulate = _markerColor,
+            Modulate = RequiresPermitBadge ? new Color(0.75f, 0.72f, 0.65f) : _markerColor,
             OutlineModulate = Colors.Black,
             OutlineSize = 8,
             Position = new Vector3(0.0f, 5.2f, 0.0f)
@@ -319,7 +323,8 @@ public partial class PickupZone : Area3D
             MaxAcceptableDamage = MaxAcceptableDamage,
             GroupSize = GroupSize,
             LoadTime = LoadTime,
-            RescuedMultiplier = IsRescuedFare ? ProgressionRules.RescuedFareMultiplier : 1.0f
+            RescuedMultiplier = IsRescuedFare ? ProgressionRules.RescuedFareMultiplier : 1.0f,
+            DistrictIndex = DistrictIndex
         };
 
         if (kart.ActivePassenger.HasValue && (GameManager.Instance?.TryQueueTrunkFare(kart.OwnerPeerId, data) ?? false))

@@ -12,13 +12,17 @@ function migrateRecords(r){
   const rec=r&&typeof r==='object'?r:{}
   const rawMastery=Array.isArray(rec.cabMastery)?rec.cabMastery:[]
   const cabMastery=Array.from({length:6},(_,i)=>Math.max(0,Math.floor(Number(rawMastery[i])||0)))
+  const rawDistrict=Array.isArray(rec.districtFares)?rec.districtFares:[]
+  const districtFares=Array.from({length:4},(_,i)=>Math.max(0,Math.floor(Number(rawDistrict[i])||0)))
+  const rawPermits=Array.isArray(rec.permits)?rec.permits.filter(p=>typeof p==='string'&&p.trim()):[]
+  const permits=rawPermits.includes('permit_downtown')?rawPermits:['permit_downtown',...rawPermits]
   return {
     cash:Math.max(0,rec.cash||0),
     shift:Math.max(1,rec.shift||1),
     distance:Math.max(0,rec.distance||0),
     seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
     fares:Math.max(0,rec.fares||0),
-    schemaVersion:3,
+    schemaVersion:4,
     xp:Math.max(0,rec.xp||0),
     rank:Math.max(1,rec.rank||1),
     scrap:Math.max(0,rec.scrap||0),
@@ -26,8 +30,19 @@ function migrateRecords(r){
     endlessTakedowns:Math.max(0,rec.endlessTakedowns||0),
     cabMastery,
     draftsBought:Math.max(0,rec.draftsBought||0),
+    permits,
+    districtFares,
+    interceptorsWrecked:Math.max(0,rec.interceptorsWrecked||0),
   }
 }
+const DISTRICT_NAMES=['Downtown Core','Harbor Front','Neon Ringway','Old Docks']
+const SECTOR_NAMES=['Neon Causeway','Harbor Overpass','Skyway Express','Midnight Docks']
+const PERMIT_CATALOG=[
+  {Id:'permit_downtown',DistrictIndex:0,Name:'Downtown Medallion',RequiredRank:1,ScrapCost:0,PerkSummary:'Base fares in Downtown Core'},
+  {Id:'permit_harbor',DistrictIndex:1,Name:'Harbor Front Permit',RequiredRank:2,ScrapCost:120,PerkSummary:'+20% Harbor fares · +25% tips · +15% drift exit'},
+  {Id:'permit_ringway',DistrictIndex:2,Name:'Neon Ringway Permit',RequiredRank:4,ScrapCost:220,PerkSummary:'+25% Ringway fares · extra rocket spawns'},
+  {Id:'permit_docks',DistrictIndex:3,Name:'Old Docks Permit',RequiredRank:6,ScrapCost:350,PerkSummary:'+35% Docks fares · +35 bonus Scrap per fare'},
+]
 const SKILL_CATALOG=[
   {Id:'armor_plating',Name:'ARMOR PLATING',ShortTag:'ARM',Description:'-25% hull damage & crash panic',RequiredRank:1,Cost:200,Consumable:false},
   {Id:'nitrous_pack',Name:'NITROUS PACK',ShortTag:'NOS',Description:'+3 Nitrous charges (+100% boost)',RequiredRank:1,Cost:150,Consumable:true},
@@ -126,21 +141,23 @@ function bankProgression(shiftCleared){
   let earnedXp=0,earnedScrap=0
   if(highway(g)){
     const dist=Math.floor(g.distance||0),td=g.takedowns||0,nm=g.nearMisses||0
-    earnedXp=forces?.ComputeEndlessXp?forces.ComputeEndlessXp(dist,td,nm):Math.floor(dist/15)+td*45+Math.min(80,nm)*8
-    earnedScrap=forces?.ComputeEndlessScrap?forces.ComputeEndlessScrap(dist,td):Math.floor(dist/40)+td*15
+    earnedXp=(forces?.ComputeEndlessXp?forces.ComputeEndlessXp(dist,td,nm):Math.floor(dist/15)+td*45+Math.min(80,nm)*8)+(g.road?.bonusXp||0)
+    earnedScrap=(forces?.ComputeEndlessScrap?forces.ComputeEndlessScrap(dist,td):Math.floor(dist/40)+td*15)+(g.road?.bonusScrap||0)
     records.endlessTakedowns+=td
   }else if(g._city){
     const s=g._city
     const cs=shiftCleared?g.shift:1,ce=shiftCleared?g.shift:0
     let shiftXp=0,shiftScrap=0
     for(let sh=Math.max(1,cs);sh<=ce;sh++){shiftXp+=150*sh;shiftScrap+=30*sh}
-    earnedXp=forces?.ComputeCityXp
+    earnedXp=(forces?.ComputeCityXp
       ?forces.ComputeCityXp(s.nearFares||0,s.modFares||0,s.farFares||0,s.cleanVips||0,cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
-      :((s.nearFares||0)*40+(s.modFares||0)*75+(s.farFares||0)*120+(s.cleanVips||0)*30+shiftXp+(s.bountiesCollected||0)*60+(s.cratesBroken||0)*10)
+      :((s.nearFares||0)*40+(s.modFares||0)*75+(s.farFares||0)*120+(s.cleanVips||0)*30+shiftXp+(s.bountiesCollected||0)*60+(s.cratesBroken||0)*10))+(s.extraBonusXp||0)
     earnedScrap=(forces?.ComputeCityScrap
       ?forces.ComputeCityScrap(cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
-      :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10))+(s.scannerBonusScrap||0)
+      :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10))+(s.scannerBonusScrap||0)+(s.extraBonusScrap||0)
     records.rivalsWrecked+=s.rivalsWrecked||0
+    records.interceptorsWrecked=(records.interceptorsWrecked||0)+(s.interceptorsWrecked||0)
+    if(Array.isArray(s.districtFares))for(let i=0;i<4;i++)records.districtFares[i]=(records.districtFares[i]||0)+(s.districtFares[i]||0)
   }
   records.xp+=earnedXp
   records.scrap+=earnedScrap
@@ -206,11 +223,37 @@ function home(){
   button('Daily Road',()=>start('daily',daily()),false,modes)
   const links=row()
   button('Garage',()=>garage(settings.vehicle),false,links)
+  button('Permits',permitsMenu,false,links)
   button('Online',online,false,links)
   const more=row()
   button('Records',stats,false,more)
   button('Settings',options,false,more)
   info('WASD / Arrows  ·  Space drift  ·  Shift boost')
+}
+function permitsMenu(){
+  setScreen('permits')
+  const catalog=config.permits?.length?config.permits:PERMIT_CATALOG
+  panel.innerHTML='<small>DISPATCHER LICENSING</small><h2>PERMITS</h2>'
+  info('RANK '+records.rank+'  ·  '+records.scrap+' SCRAP')
+  for(const pm of catalog){
+    const id=pm.Id||pm.id
+    const name=pm.Name||pm.name
+    const reqRank=pm.RequiredRank??pm.requiredRank??1
+    const cost=pm.ScrapCost??pm.scrapCost??0
+    const summary=pm.PerkSummary||pm.perkSummary||''
+    const owned=Array.isArray(records.permits)&&records.permits.includes(id)
+    const canBuy=!owned && records.rank>=reqRank && records.scrap>=cost
+    const label=owned?name+' · OWNED':name+' ('+cost+' SCRAP · RK '+reqRank+')'
+    button(label,()=>{
+      if(!canBuy)return
+      records.scrap-=cost
+      records.permits=[...new Set([...(records.permits||['permit_downtown']),id])]
+      save()
+      permitsMenu()
+    },canBuy,panel,!canBuy)
+    if(summary)info(summary)
+  }
+  back()
 }
 function garage(i){
   g.player.vehicle=i
@@ -327,7 +370,7 @@ function start(mode,seed=Math.floor(Math.random()*2147483646)+1){
   balance=0;until=0
   const vIdx=Math.max(0,Math.min(5,settings.vehicle|0))
   const mLv=masteryLevel(records.cabMastery?.[vIdx]||0)
-  g=create(config,mode,seed,{...settings,masteryLevel:mLv},{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
+  g=create(config,mode,seed,{...settings,masteryLevel:mLv,permits:[...(records.permits||['permit_downtown'])]},{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
   setScreen('play')
   audio.play('countdown')
 }
@@ -438,17 +481,24 @@ function hudFrame(){
   $('#message').textContent=g.countdown>0?Math.ceil(g.countdown):performance.now()<until?flash:''
   const aim=$('#objective')
   map.hidden=road
-  if(road){aim.textContent=g.mode==='daily'?'DAILY  /  '+g.seed:'ENDLESS ROAD';return}
+  if(road){
+    const sName=SECTOR_NAMES[Math.max(0,Math.min(3,g.sector|0))]||'Neon Causeway'
+    aim.textContent=(g.mode==='daily'?'DAILY  /  '+g.seed:'ENDLESS ROAD')+' · '+sName.toUpperCase()
+    return
+  }
+  const dName=DISTRICT_NAMES[Math.max(0,Math.min(3,g.currentDistrict|0))]||'Downtown Core'
+  const heatPct=Math.round(g.heat||0)
+  const dTag=heatPct>0?dName.toUpperCase()+' · HEAT '+heatPct+'%':dName.toUpperCase()
   if(g.repairShop && Math.hypot(p.x-g.repairShop.x,p.z-g.repairShop.z)<6 && p.hp<100){
     $('#message').textContent=g.repairShop.busy?'Repairing…':'E · Repair $'+Math.round(g.repairShop.cost)
   }
   const t=g.target
   if(t){
     const a=Math.atan2(t.x-p.x,t.z-p.z)
-    aim.innerHTML='<span style="transform:rotate('+(p.yaw-a)+'rad)">↑</span> '+t.label+' · '+Math.round(Math.hypot(t.x-p.x,t.z-p.z))+' m'
+    aim.innerHTML='<small>'+dTag+'</small><br><span style="transform:rotate('+(p.yaw-a)+'rad)">↑</span> '+t.label+' · '+Math.round(Math.hypot(t.x-p.x,t.z-p.z))+' m'
     if(g.fare?.active)aim.innerHTML+='<br>$'+g.fare.payoutPreview+' · PANIC '+Math.round(g.panic*100)+'%'
     if(g.fare?.boarding)aim.innerHTML+='<br>BOARDING '+Math.round(p.boardingProgress*100)+'%'
-  }else aim.textContent='Find a passenger'
+  }else aim.innerHTML='<small>'+dTag+'</small><br>Find a passenger'
   ctx.clearRect(0,0,276,190)
   ctx.fillStyle='#60547e'
   for(const x of g.roads.xs)ctx.fillRect(134-x,8,8,175)

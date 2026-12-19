@@ -66,6 +66,8 @@ public partial class WebBake : Node
             foreach (string kind in new[]{"fastback","estate","courier","pursuit","wreck","barricade","cargo"})
                 Batch("fleet-"+kind, GD.Load<ArrayMesh>($"res://assets/highway/{kind}.res"),null,new[]{Transform3D.Identity});
             var intersections = track.IntersectionPositions;
+            float maxHalfX = intersections.Count > 0 ? intersections.Max(v => Math.Abs(v.X)) : 120.0f;
+            float maxHalfZ = intersections.Count > 0 ? intersections.Max(v => Math.Abs(v.Z)) : 80.0f;
             var config = new {
                 road=Settings(new EndlessRoadSettings()), taxi=Settings(game.GetNode<TaxiMode>("Modes/TaxiMode")),
                 kart=Settings(game.GetNode<Kart>("Kart")), track=Settings(track),
@@ -83,6 +85,9 @@ public partial class WebBake : Node
                 },
                 skills=SkillCatalog.All,
                 cabPerks=CabPerkRules.Perks,
+                permits=PermitCatalog.All,
+                districts=new { names=DistrictRules.DistrictNames, sectorNames=DistrictRules.HighwaySectorNames, maxHalfX, maxHalfZ },
+                rivalArchetypes=RivalArchetypeRules.All,
                 cars=Kart.VehicleArchetypes.Select((v,i)=>new {v.Name,v.Subtitle,v.MaxSpeed,v.Acceleration,v.SteeringSpeed,
                     v.DriftChargeMultiplier,v.PanicDampener, unlock=VehicleUnlocks.Get(i)}),
                 roads=new { xs=intersections.Select(v=>v.X).Distinct().Order(), zs=intersections.Select(v=>v.Z).Distinct().Order() },

@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync,statSync} from 'node:fs'
 import {create, nextShift, tick} from '../src/game.js'
-import {tickCity, damageRival, recordBrawl, tryConsumeAutoFlare} from '../src/city.js'
+import {tickCity, damageRival, recordBrawl, tryConsumeAutoFlare, classifyDistrict, districtBonusRate, pickRivalArchetype, addCityHeat, spawnMetroInterceptor} from '../src/city.js'
 import {tickRoad} from '../src/road.js'
 
 const config=JSON.parse(readFileSync('dist/game/config.json'))
@@ -218,5 +218,36 @@ test('stage 02 nextShift persistence, surge meter, double_fare_rig, bounty_scann
   const rg=create(s2Config,'road',20261214,{vehicle:3,rivals:0,masteryLevel:4},{notice(){},end(){},pit(){}})
   assert.ok(rg.player.boost>=0.35)
 })
+
+test('stage 03 districts, permits, rival archetypes, heat, interceptor, and highway sectors',()=>{
+  assert.equal(classifyDistrict(0,0,180,180),0)
+  assert.equal(classifyDistrict(0,-140,180,180),1)
+  assert.equal(classifyDistrict(-140,0,180,180),2)
+  assert.equal(classifyDistrict(160,0,180,180),3)
+  assert.equal(districtBonusRate(0),1.0)
+  assert.equal(districtBonusRate(1),1.2)
+  assert.equal(districtBonusRate(2),1.25)
+  assert.equal(districtBonusRate(3),1.35)
+  assert.equal(pickRivalArchetype(1,2,1),0)
+  assert.ok(pickRivalArchetype(2,2,1)>=1)
+
+  const g=create(config,'city',20261219,{vehicle:0,rivals:2,permits:['permit_downtown','permit_harbor','permit_docks']},{notice(){},end(){},pit(){}})
+  step(g,200)
+  g.shift=2
+  addCityHeat(g,100)
+  assert.equal(g.heat,100)
+  const interceptor=g.cars.find(c=>c.isInterceptor) || spawnMetroInterceptor(g)
+  assert.ok(interceptor)
+  damageRival(g,interceptor,999,'player')
+  assert.equal(g.heat,0)
+  assert.equal(g._city.interceptorsWrecked,1)
+
+  const rg=create(config,'road',20261219,{vehicle:0,rivals:0},{notice(){},end(){},pit(){}})
+  rg.countdown=0
+  rg.player.z=config.road.StartZ+1100
+  tickRoad(rg,1/60)
+  assert.equal(rg.sector,2)
+})
+
 
 

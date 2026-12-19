@@ -807,6 +807,11 @@ export function scenery(scene) {
       highway.visible = true;
       skylineGroup.visible = false;
       water.visible = false;
+      const sector = Math.max(0, Math.min(3, (g && g.sector) | 0));
+      const edgeColors = [0xff4fd8, 0x35e7f2, 0xffb703, 0xa855f7];
+      const railColors = [0x3af2ff, 0x60a5fa, 0xfb7185, 0xc084fc];
+      if (typeof edgeMat !== 'undefined' && edgeMat?.color) edgeMat.color.setHex(edgeColors[sector]);
+      if (typeof railMat !== 'undefined' && railMat?.color) railMat.color.setHex(railColors[sector]);
       recycleHighway(g || {}, bounds);
     } else {
       highway.visible = false;

@@ -134,12 +134,20 @@ export async function makeView(canvas,config,initialCar){
         const base=o.geometry
         const geom=base.clone()
         const uv=geom.attributes.uv, col=geom.attributes.color
-        const tint=new T.Color(c.kind==='rival'?0xf02446:c.color??0x57b5ef)
+        const tint=new T.Color(c.kind==='rival'?(c.color??0xf02446):c.color??0x57b5ef)
         if(uv && col)for(let i=0;i<uv.count;i++)if(uv.getX(i)>.5)col.setXYZ(i,tint.r,tint.g,tint.b)
         o.geometry=geom
         o.userData.ownedGeometry=true
       })
       root.add(body)
+      if(c.isInterceptor){
+        const bar=new T.Group()
+        const red=new T.Mesh(new T.BoxGeometry(.45,.18,.28),new T.MeshBasicMaterial({color:0xff2244}))
+        red.position.set(-.26,1.35,0);red.userData.owned=true
+        const blue=new T.Mesh(new T.BoxGeometry(.45,.18,.28),new T.MeshBasicMaterial({color:0x2288ff}))
+        blue.position.set(.26,1.35,0);blue.userData.owned=true
+        bar.add(red,blue);root.add(bar)
+      }
     }
     root.add(shadow.clone())
     scene.add(root)

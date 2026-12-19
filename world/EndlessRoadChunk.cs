@@ -390,6 +390,8 @@ public partial class EndlessRoadChunk : Node3D
             _settings.OpeningSpeed * _settings.FirstHazardDelay);
         bool hazardsAllowed = chunkStartZ >= hazardGate;
 
+        int sector = DistrictRules.SelectHighwaySector(chunkStartZ);
+
         // Pick a template.
         int template = _rng.RandiRange(0, 5);
         if (template == 5 && !hazardsAllowed)
@@ -401,7 +403,7 @@ public partial class EndlessRoadChunk : Node3D
         if (template == 0)
         {
             int lane = _rng.RandiRange(1, laneCount - 2);
-            SpawnTraffic(lane, 0.35f, EndlessRoadTraffic.TrafficKind.Civilian);
+            SpawnTraffic(lane, 0.35f, sector == 2 && _rng.Randf() < 0.45f ? EndlessRoadTraffic.TrafficKind.Debris : EndlessRoadTraffic.TrafficKind.Civilian);
             occupied.Add(lane);
         }
         else if (template == 1)
@@ -422,7 +424,6 @@ public partial class EndlessRoadChunk : Node3D
         {
             int blocked = _rng.RandiRange(0, laneCount - 2);
             SpawnTraffic(blocked, 0.40f, EndlessRoadTraffic.TrafficKind.Barricade);
-            // Leave an opening lane and put a pickup there.
             int freeLane = (blocked + 2) % laneCount;
             SpawnPickup(freeLane, 0.42f, EndlessRoadPickup.PickupKind.Boost);
             occupied.Add(blocked);
@@ -437,14 +438,15 @@ public partial class EndlessRoadChunk : Node3D
         else
         {
             int lane = _rng.RandiRange(0, laneCount - 1);
-            SpawnHazard(lane, 0.50f, _rng.RandiRange(0, 1) == 0 ? EndlessRoadHazard.HazardKind.OilSlick : EndlessRoadHazard.HazardKind.Ramp);
-            // Ensure at least one adjacent lane stays clear by not filling neighbors with traffic this chunk.
+            var hKind = sector == 2
+                ? (_rng.RandiRange(0, 1) == 0 ? EndlessRoadHazard.HazardKind.FireStrip : EndlessRoadHazard.HazardKind.Ramp)
+                : (_rng.RandiRange(0, 1) == 0 ? EndlessRoadHazard.HazardKind.OilSlick : EndlessRoadHazard.HazardKind.Ramp);
+            SpawnHazard(lane, 0.50f, hKind);
             occupied.Add(lane);
             hazardLanes.Add(lane);
         }
 
-        // Traffic density escalates with distance travelled. The authored per-chunk counts are
-        // the target, and the "never fill the last free lane" rule below still holds.
+        // Traffic density escalates with distance travelled and Highway Sector (Sector 3 is denser Lockdown Tunnel).
         var freeLanes = new System.Collections.Generic.List<int>();
         for (int l = 0; l < laneCount; l++)
             if (!occupied.Contains(l)) freeLanes.Add(l);
@@ -452,10 +454,8 @@ public partial class EndlessRoadChunk : Node3D
         int targetTraffic = Mathf.RoundToInt(Mathf.Lerp(
             _settings.StartingTrafficPerChunk,
             _settings.MaxTrafficPerChunk,
-            Difficulty));
+            Difficulty)) + (sector == 3 ? 1 : 0);
 
-        // Lanes beside a hazard stay out of the density pass so the way around it stays readable;
-        // they can still take a pickup.
         var trafficLanes = new System.Collections.Generic.List<int>();
         for (int l = 0; l < freeLanes.Count; l++)
         {
@@ -472,13 +472,51 @@ public partial class EndlessRoadChunk : Node3D
             SpawnTraffic(extra, (float)_rng.RandfRange(0.18f, 0.75f), EndlessRoadTraffic.TrafficKind.Civilian);
         }
 
-        // Occasional score pickup in a free lane.
-        if (_rng.Randf() < 0.32f && freeLanes.Count > 0)
+        // Waterfront Causeway spawns denser Boost pickups alongside regular Score/Repair pickups.
+        float pickupChance = sector == 1 ? 0.52f : 0.32f;
+        if (_rng.Randf() < pickupChance && freeLanes.Count > 0)
         {
             int lane = freeLanes[_rng.RandiRange(0, freeLanes.Count - 1)];
-            var kind = _rng.Randf() < 0.5f ? EndlessRoadPickup.PickupKind.Score : EndlessRoadPickup.PickupKind.Repair;
+            var kind = sector == 1 && _rng.Randf() < 0.6f
+                ? EndlessRoadPickup.PickupKind.Boost
+                : (_rng.Randf() < 0.5f ? EndlessRoadPickup.PickupKind.Score : EndlessRoadPickup.PickupKind.Repair);
             SpawnPickup(lane, (float)_rng.RandfRange(0.25f, 0.78f), kind);
         }
+    }
+
+    public static void ApplySectorPalette(int sector)
+    {
+        if (_sharedGeometry == null)
+            return;
+
+        Color lane = sector switch
+        {
+            1 => new Color(0.20f, 0.96f, 0.88f),
+            2 => new Color(1.0f, 0.55f, 0.12f),
+            3 => new Color(1.0f, 0.14f, 0.34f),
+            _ => new Color(1.0f, 0.92f, 0.20f)
+        };
+        Color post = sector switch
+        {
+            1 => new Color(0.02f, 0.55f, 0.68f),
+            2 => new Color(0.62f, 0.28f, 0.06f),
+            3 => new Color(0.62f, 0.08f, 0.26f),
+            _ => new Color(0.04f, 0.34f, 0.48f)
+        };
+        Color refl = sector switch
+        {
+            1 => new Color(0.15f, 0.95f, 0.95f),
+            2 => new Color(1.0f, 0.38f, 0.06f),
+            3 => new Color(1.0f, 0.12f, 0.32f),
+            _ => new Color(1.0f, 0.62f, 0.08f)
+        };
+
+        _sharedGeometry.LaneMarkerMaterial.AlbedoColor = lane;
+        _sharedGeometry.LaneMarkerMaterial.Emission = lane * 0.48f;
+        _sharedGeometry.RoadsidePostMaterial.AlbedoColor = post;
+        _sharedGeometry.RoadsidePostMaterial.Emission = post * 0.8f;
+        _sharedGeometry.RoadsideReflectorMaterial.AlbedoColor = refl;
+        _sharedGeometry.RoadsideReflectorMaterial.Emission = refl * 0.85f;
     }
 
     /// <summary>

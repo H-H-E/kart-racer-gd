@@ -79,15 +79,29 @@ public partial class GameManager : Node
         TaxiMode.Instance?.StartMatch();
     }
 
+    public const int InterceptorPeerId = 199;
+    public bool HasActiveInterceptor => _playerKarts.ContainsKey(InterceptorPeerId) && GodotObject.IsInstanceValid(_playerKarts[InterceptorPeerId]);
+
     public void ContinueSoloSession()
     {
         if (TaxiMode.Instance?.Phase != TaxiMode.MatchPhase.Intermission)
             return;
 
+        DespawnMetroInterceptor();
         int nextShiftNumber = TaxiMode.Instance.ShiftNumber + 1;
         int targetRivalCount = Mathf.Clamp(SoloAiCount + ((nextShiftNumber - 1) / 2), 0, 6);
         while (_aiKarts.Count < targetRivalCount)
             SpawnSoloRival(_aiKarts.Count);
+
+        int district = TaxiMode.Instance.CurrentPlayerDistrict;
+        for (int idx = 0; idx < _aiKarts.Count; idx++)
+        {
+            Kart aiKart = _aiKarts[idx];
+            if (!GodotObject.IsInstanceValid(aiKart)) continue;
+            float roll = ((idx * 37 + nextShiftNumber * 19) % 100) / 100.0f;
+            var arch = RivalArchetypeRules.PickForShiftAndDistrict(nextShiftNumber, district, roll);
+            ConfigureRivalArchetype(aiKart, aiKart.OwnerPeerId, arch, applyVisual: nextShiftNumber >= 2);
+        }
 
         int slot = 0;
         foreach (int id in GetRegisteredPlayerIds())
@@ -97,6 +111,7 @@ public partial class GameManager : Node
                 st.AutoFlareAvailable = st.ActiveSkills.Contains("auto_flare");
                 st.PitRerolls = 0;
                 st.TrunkFares.Clear();
+                st.Health = id >= 100 ? st.MaxHealth : st.Health;
             }
 
             Kart kart = GetKart(id);
@@ -173,6 +188,87 @@ public partial class GameManager : Node
         TaxiMode.Instance?.StartEndlessRun();
     }
 
+    public void ConfigureRivalArchetype(Kart aiKart, int peerId, RivalArchetypeRules.RivalArchetype archetype, bool applyVisual = true)
+    {
+        if (aiKart == null || !GodotObject.IsInstanceValid(aiKart))
+            return;
+
+        var spec = RivalArchetypeRules.Get(archetype);
+        aiKart.RivalArchetype = archetype;
+        aiKart.ArchetypeSpeedScale = spec.SpeedScale;
+        aiKart.ArchetypeRamDamageMultiplier = spec.RamDamageMultiplier;
+        if (applyVisual && spec.VehicleOption != 0)
+            aiKart.SetVehicleOption(spec.VehicleOption);
+
+        if (_playerStates.TryGetValue(peerId, out var state))
+        {
+            state.MaxHealth = spec.MaxHp;
+            state.Health = spec.MaxHp;
+            SyncPlayerState(peerId, state.Score, state.Money, state.Health);
+        }
+    }
+
+    public bool SpawnMetroInterceptor(Vector3 nearPlayerPos)
+    {
+        if (HasActiveInterceptor)
+            return false;
+
+        PackedScene kartScene;
+        using (PerfProbe.Measure(PerfHotspot.KartSceneLoad))
+            kartScene = GD.Load<PackedScene>(KartScenePath);
+
+        var interceptor = kartScene.Instantiate<Kart>();
+        interceptor.Name = InterceptorPeerId.ToString();
+        interceptor.OwnerPeerId = InterceptorPeerId;
+        interceptor.IsAI = true;
+        interceptor.UseLocalInput = false;
+        interceptor.IsLocalPlayer = false;
+        interceptor.AddChild(new KartAIController { Name = "KartAIController" });
+
+        GetParent()?.AddChild(interceptor);
+        interceptor.ConfigureIdentityGlow(new Color(1.0f, 0.14f, 0.30f));
+
+        Vector3 spawnPos = nearPlayerPos + new Vector3(0.0f, 0.65f, -45.0f);
+        if (TrackBuilder.Instance != null && TrackBuilder.Instance.IntersectionPositions.Count > 0)
+        {
+            Vector3 best = spawnPos;
+            float bestDiff = float.MaxValue;
+            foreach (Vector3 pos in TrackBuilder.Instance.IntersectionPositions)
+            {
+                float diff = Mathf.Abs(pos.DistanceTo(nearPlayerPos) - 45.0f);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    best = pos + Vector3.Up * 0.65f;
+                }
+            }
+            spawnPos = best;
+        }
+
+        interceptor.ResetForRun(new Transform3D(Basis.Identity, spawnPos));
+        _playerKarts[InterceptorPeerId] = interceptor;
+        _playerStates[InterceptorPeerId] = new PlayerState { MaxHealth = 130, Health = 130 };
+        _aiKarts.Add(interceptor);
+        ConfigureRivalArchetype(interceptor, InterceptorPeerId, RivalArchetypeRules.RivalArchetype.MetroInterceptor, applyVisual: true);
+        interceptor.TriggerSpeechBubble("LOCKDOWN INTERCEPTOR!");
+        return true;
+    }
+
+    public void DespawnMetroInterceptor()
+    {
+        if (_playerKarts.TryGetValue(InterceptorPeerId, out Kart interceptor))
+        {
+            _playerKarts.Remove(InterceptorPeerId);
+            _aiKarts.Remove(interceptor);
+            if (GodotObject.IsInstanceValid(interceptor))
+            {
+                interceptor.GetParent()?.RemoveChild(interceptor);
+                interceptor.QueueFree();
+            }
+        }
+        _playerStates.Remove(InterceptorPeerId);
+    }
+
     private void SpawnSoloRival(int rivalIndex)
     {
         using var perf = PerfProbe.Measure(PerfHotspot.KartSceneSpawn);
@@ -189,20 +285,34 @@ public partial class GameManager : Node
         aiKart.IsAI = true;
         aiKart.UseLocalInput = false;
         aiKart.IsLocalPlayer = false;
-        aiKart.AddChild(new KartAIController());
+        aiKart.AddChild(new KartAIController { Name = "KartAIController" });
 
         GetParent()?.AddChild(aiKart);
         _rivalLiveries[rivalIndex % _rivalLiveries.Length].Apply(aiKart);
         aiKart.ConfigureIdentityGlow(rivalIndex % 2 == 0 ? new Color(1.0f, 0.02f, 0.48f) : new Color(1.0f, 0.68f, 0.08f));
         aiKart.ResetForRun(GetSpawnTransform(rivalIndex + 1));
         _playerKarts[aiId] = aiKart;
-        _playerStates[aiId] = new PlayerState();
+        _playerStates[aiId] = new PlayerState { MaxHealth = 80, Health = 80 };
         _aiKarts.Add(aiKart);
+
+        // Shift 1 Downtown Rivals keep baseline NeonCabVisual mesh so single_player_level_smoke_test stays intact.
+        int shift = TaxiMode.Instance?.ShiftNumber ?? 1;
+        if (shift >= 2)
+        {
+            float roll = ((rivalIndex * 41 + shift * 17) % 100) / 100.0f;
+            var arch = RivalArchetypeRules.PickForShiftAndDistrict(shift, TaxiMode.Instance?.CurrentPlayerDistrict ?? 0, roll);
+            ConfigureRivalArchetype(aiKart, aiId, arch, applyVisual: true);
+        }
+        else
+        {
+            ConfigureRivalArchetype(aiKart, aiId, RivalArchetypeRules.RivalArchetype.Hustler, applyVisual: false);
+        }
     }
 
     public void ResetSoloSession()
     {
         TaxiMode.Instance?.ResetMatch();
+        DespawnMetroInterceptor();
 
         foreach (var aiKart in _aiKarts)
         {
@@ -575,7 +685,7 @@ public partial class GameManager : Node
 
         if (_playerStates.TryGetValue(id, out var state))
         {
-            state.Health = 100;
+            state.Health = state.MaxHealth;
             state.Money = Mathf.Max(0, state.Money - 50);
             SyncPlayerState(id, state.Score, state.Money, state.Health);
         }
@@ -607,10 +717,6 @@ public partial class GameManager : Node
         if (!_playerStates.TryGetValue(id, out var state))
             return;
 
-        // Suppress damage while a repair is in progress: the kart is locked
-        // in the bay and all HP changes (including this would-be reduction)
-        // are deferred until the repair completes. Leaving the bay early
-        // cancels the repair and the kart takes damage normally again.
         if (TrackBuilder.Instance != null && TrackBuilder.Instance.IsPeerBeingRepaired(id))
             return;
 
@@ -633,6 +739,22 @@ public partial class GameManager : Node
             if (!hasAttacker) creditedPeerId = attackerPeerId;
 
             targetKart?.BroadcastDestroyedAudio();
+
+            if (id == InterceptorPeerId)
+            {
+                if (creditedPeerId > 0 && creditedPeerId < 100)
+                {
+                    _playerKarts.GetValueOrDefault(creditedPeerId)?.RecordBrawlEvent();
+                    TaxiMode.Instance?.OnRivalWrecked(id, creditedPeerId, wreckPos, stolenPassenger);
+                }
+                else
+                {
+                    TaxiMode.Instance?.OnRivalWrecked(id, 1, wreckPos, stolenPassenger);
+                }
+                DespawnMetroInterceptor();
+                return;
+            }
+
             RespawnAtDepot(id);
 
             if (id >= 100 && targetKart != null && GodotObject.IsInstanceValid(targetKart))
@@ -672,18 +794,23 @@ public partial class GameManager : Node
         int masteryXp = records.CabMasteryXp[Mathf.Clamp(vehicleOption, 0, CabPerkRules.VehicleCount - 1)];
         int masteryLevel = CabPerkRules.ComputeMasteryLevel(masteryXp);
 
+        bool hasDistrictPermit = RunRecordManager.HasPermitForDistrict(records, passenger.DistrictIndex);
+        float districtFareMult = DistrictRules.DistrictFareMultiplier(passenger.DistrictIndex, hasDistrictPermit);
+        float districtTipMult = DistrictRules.DistrictTipMultiplier(passenger.DistrictIndex, hasDistrictPermit);
+
         float masteryMult = 1.0f + CabPerkRules.MasteryPayoutBonus(masteryLevel);
         float surgeMult = GetSurgeMultiplier(id);
         float hustleMult = kart.HasMeterHustleActive ? 1.15f : 1.0f;
-        float baseMult = hustleMult * surgeMult * masteryMult;
+        float baseMult = hustleMult * surgeMult * masteryMult * districtFareMult;
         float thrillTipMult = vehicleOption == 2 ? 2.5f : 2.0f;
         float vipCleanMult = vehicleOption == 4 ? 1.25f : 1.0f;
         float battleScarredRate = CabPerkRules.ComputeBattleScarredTipBonus(vehicleOption, state?.Health ?? 100);
+        int scaledRawTip = Mathf.RoundToInt(kart.ConsumeStyleTip() * districtTipMult);
 
         var (scoreYield, cleanDrivingBonus, styleTip, damagePenalty, finalPayout) = FareRules.CalculateWithModifiers(
             (int)passenger.Distance,
             passenger.GroupSize,
-            kart.ConsumeStyleTip(),
+            scaledRawTip,
             kart.PanicMeter,
             passenger.Archetype == CustomerArchetype.VIP,
             passenger.Archetype == CustomerArchetype.ThrillSeeker,
@@ -723,6 +850,7 @@ public partial class GameManager : Node
         public int Score;
         public int Money;
         public int Health = 100;
+        public int MaxHealth = 100;
         public readonly HashSet<string> ActiveSkills = new(System.StringComparer.Ordinal);
         public bool HasArmorPlating => ActiveSkills.Contains("armor_plating");
         public bool HasFareRadar => ActiveSkills.Contains("fare_radar");
@@ -804,6 +932,7 @@ public partial class GameManager : Node
         public int GroupSize;
         public float LoadTime; // 5-10s
         public float RescuedMultiplier;
+        public int DistrictIndex;
     }
 
     // --- Weapon classes + inventory ---
@@ -1086,5 +1215,25 @@ public partial class GameManager : Node
         SyncWeaponState(id);
         _playerKarts.GetValueOrDefault(id)?.TriggerSpeechBubble("ARMED: EMP SHUNT [1]");
         return true;
+    }
+
+    public void EnsureGunnerWeapon(int id)
+    {
+        if (!_playerStates.TryGetValue(id, out var state))
+            return;
+
+        if (state.CurrentWeapon != null && !state.CurrentWeapon.IsDepleted)
+            return;
+
+        var cls = (id + (TaxiMode.Instance?.ShiftNumber ?? 1)) % 2 == 0
+            ? WeaponClass.Rocket
+            : WeaponClass.Assault;
+        state.CurrentWeapon = new Weapon
+        {
+            Class = cls,
+            WeaponId = cls == WeaponClass.Rocket ? "rocket" : "assault",
+            Ammo = cls == WeaponClass.Rocket ? 2 : 6
+        };
+        SyncWeaponState(id);
     }
 }

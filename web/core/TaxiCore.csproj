@@ -16,5 +16,8 @@
     <Compile Include="../../modes/ProgressionRules.cs" />
     <Compile Include="../../modes/SkillCatalog.cs" />
     <Compile Include="../../modes/CabPerkRules.cs" />
+    <Compile Include="../../modes/PermitCatalog.cs" />
+    <Compile Include="../../modes/DistrictRules.cs" />
+    <Compile Include="../../modes/RivalArchetypeRules.cs" />
   </ItemGroup>
 </Project>

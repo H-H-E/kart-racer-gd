@@ -182,6 +182,10 @@ public partial class Kart : RigidBody3D
     public bool HasMeterHustleActive { get; private set; }
     public float SlipstreamTimer { get; private set; }
     public float SlipstreamGraceTimer { get; private set; }
+    public RivalArchetypeRules.RivalArchetype RivalArchetype { get; set; } = RivalArchetypeRules.RivalArchetype.Hustler;
+    public float ArchetypeSpeedScale { get; set; } = 1.0f;
+    public float ArchetypeRamDamageMultiplier { get; set; } = 1.0f;
+    public float EmpSlowTimer { get; private set; }
     private float _driftCapacitorSeconds = 0.0f;
     private float _cityNearMissCooldown = 0.0f;
     private float _airtimeAccumulator = 0.0f;
@@ -353,6 +357,7 @@ public partial class Kart : RigidBody3D
         }
         SlipstreamTimer = Mathf.Max(0.0f, SlipstreamTimer - dt);
         SlipstreamGraceTimer = Mathf.Max(0.0f, SlipstreamGraceTimer - dt);
+        EmpSlowTimer = Mathf.Max(0.0f, EmpSlowTimer - dt);
         _cityNearMissCooldown = Mathf.Max(0.0f, _cityNearMissCooldown - dt);
         if (VehicleOption == 3 && !IsAI && ControlsEnabled
             && EndlessRoadMode.Instance?.State != EndlessRoadMode.RunState.Running
@@ -429,8 +434,8 @@ public partial class Kart : RigidBody3D
 
             if (IsAI)
             {
-                speedLimit *= AISpeedScale;
-                driveAcceleration *= AISpeedScale;
+                speedLimit *= AISpeedScale * ArchetypeSpeedScale;
+                driveAcceleration *= AISpeedScale * ArchetypeSpeedScale;
             }
             else if (EndlessRoadMode.Instance is { IsBoosting: true } road && _forwardInput > 0)
             {
@@ -439,6 +444,17 @@ public partial class Kart : RigidBody3D
             }
             if (!IsAI && _forwardInput > 0 && SlipstreamTimer > 0.0f)
                 speedLimit *= 1.18f;
+            if (EmpSlowTimer > 0.0f)
+            {
+                speedLimit *= 0.65f;
+                driveAcceleration *= 0.70f;
+            }
+            if (!IsAI && CurrentDriftPhase != DriftPhase.None && TaxiMode.Instance != null
+                && TaxiMode.Instance.CurrentPlayerDistrict == (int)DistrictRules.DistrictId.Harbor
+                && TaxiMode.Instance.HasLocalPermitForDistrict((int)DistrictRules.DistrictId.Harbor))
+            {
+                speedLimit *= 1.15f;
+            }
 
             float thrust = DriveForces.Longitudinal(forwardSpeed, _forwardInput, speedLimit, driveAcceleration, SpeedLimitApproachRange, braking);
             if (thrust != 0.0f)
@@ -666,6 +682,12 @@ public partial class Kart : RigidBody3D
         TriggerSpeechBubble("SLIPSTREAM +18%!");
     }
 
+    public void ApplyEmpSlow(float duration)
+    {
+        EmpSlowTimer = Mathf.Max(EmpSlowTimer, duration);
+        TriggerSpeechBubble("EMP SLOWED!");
+    }
+
     public void RecordBrawlEvent()
     {
         if (ActivePassenger.HasValue && ActivePassenger.Value.Archetype == GameManager.CustomerArchetype.ThrillSeeker)
@@ -750,6 +772,7 @@ public partial class Kart : RigidBody3D
         PanicMeter = 0.0f;
         PendingBrawlEvents = 0;
         StunTimer = 0.0f;
+        EmpSlowTimer = 0.0f;
         HasMeterHustleActive = false;
         SlipstreamTimer = 0.0f;
         SlipstreamGraceTimer = 0.0f;
@@ -1193,9 +1216,13 @@ public partial class Kart : RigidBody3D
                 else if (!IsAI && body is Kart rivalKart && rivalKart.IsAI && impactSpeed >= 8.0f)
                 {
                     rivalKart.RecordAttacker(OwnerPeerId);
+                    damage = Mathf.Max(1, Mathf.RoundToInt(damage * rivalKart.ArchetypeRamDamageMultiplier));
                     if (GameManager.Instance.HasSkill(OwnerPeerId, "ramming_plow") && impactSpeed >= 12.0f)
                         damage = Mathf.Max(1, damage / 2);
                 }
+
+                if (!IsAI && severity == ImpactSeverity.Crash)
+                    TaxiMode.Instance?.AddCityHeat(DistrictRules.HeatCrashGain);
 
                 GameManager.Instance.ApplyVehicleDamageFrom(OwnerPeerId, damage, attackerId);
             }
@@ -1685,6 +1712,12 @@ public partial class Kart : RigidBody3D
         ExecuteShot();
     }
 
+    public void TriggerGunnerShot()
+    {
+        if (ControlsEnabled)
+            ExecuteShot();
+    }
+
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void RequestFireWeaponRpc(int sequence)
     {
@@ -1759,6 +1792,9 @@ public partial class Kart : RigidBody3D
             FireEmpShunt();
             TriggerSpeechBubble("EMP SHUNT!");
         }
+
+        if (!IsAI)
+            TaxiMode.Instance?.AddCityHeat(DistrictRules.HeatWeaponGain);
 
         if (weapon.IsDepleted)
         {

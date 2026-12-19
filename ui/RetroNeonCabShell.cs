@@ -20,7 +20,8 @@ public partial class RetroNeonCabShell : CanvasLayer
         Settings,
         Credits,
         Results,
-        CrownGarage
+        CrownGarage,
+        Permits
     }
 
     public static RetroNeonCabShell Instance { get; private set; }
@@ -35,6 +36,12 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Control _creditsScreen;
     private Control _resultsScreen;
     private Control _crownGarageScreen;
+    private Control _permitsScreen;
+    private Label _permitsScrapLabel;
+    private readonly Dictionary<string, Label> _permitStatusLabels = new();
+    private readonly Dictionary<string, Button> _permitButtons = new();
+    private Label _districtHudLabel;
+    private string _districtHudText = string.Empty;
     private CrownShowroom _crownShowroom;
     private RetroScanlineOverlay _scanlineOverlay;
     private RetroVignetteOverlay _crtOverlay;
@@ -227,6 +234,13 @@ public partial class RetroNeonCabShell : CanvasLayer
         InputBindings.LoadAndApply();
         BuildShell();
         WireNetworkEvents();
+        if (TaxiMode.Instance != null)
+        {
+            TaxiMode.Instance.DistrictChanged += OnDistrictChanged;
+            TaxiMode.Instance.AlertBannerRequested += OnAlertBannerRequested;
+        }
+        if (EndlessRoadMode.Instance != null)
+            EndlessRoadMode.Instance.SectorChanged += OnSectorChanged;
         SetPixelation(_pixelationFactor);
         SetScanlinesEnabled(_scanlinesEnabled);
         SetCrtEnabled(_crtEnabled);
@@ -267,6 +281,13 @@ public partial class RetroNeonCabShell : CanvasLayer
         if (EndlessRoadMode.Instance != null)
         {
             EndlessRoadMode.Instance.StateChanged -= OnEndlessStateChanged;
+            EndlessRoadMode.Instance.SectorChanged -= OnSectorChanged;
+        }
+
+        if (TaxiMode.Instance != null)
+        {
+            TaxiMode.Instance.DistrictChanged -= OnDistrictChanged;
+            TaxiMode.Instance.AlertBannerRequested -= OnAlertBannerRequested;
         }
 
         if (_modeEventsWired && TaxiMode.Instance != null)
@@ -427,6 +448,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         AddVisibleScreen(visibleScreens, _pauseScreen, "paused");
         AddVisibleScreen(visibleScreens, _settingsScreen, "settings");
         AddVisibleScreen(visibleScreens, _crownGarageScreen, "crown_garage");
+        AddVisibleScreen(visibleScreens, _permitsScreen, "permits");
         AddVisibleScreen(visibleScreens, _creditsScreen, "credits");
         AddVisibleScreen(visibleScreens, _resultsScreen, "results");
 
@@ -468,6 +490,10 @@ public partial class RetroNeonCabShell : CanvasLayer
         int masteryOpt = validKart ? Mathf.Clamp(kart.VehicleOption, 0, CabPerkRules.VehicleCount - 1) : 0;
         result["cab_mastery_level"] = CabPerkRules.ComputeMasteryLevel(records.CabMasteryXp[masteryOpt]);
         result["surge_multiplier"] = GameManager.Instance?.GetSurgeMultiplier(peerId) ?? 1.0f;
+        result["current_district"] = taxi?.CurrentPlayerDistrict ?? 0;
+        result["highway_sector"] = endless?.CurrentSector ?? 0;
+        result["city_heat"] = taxi?.CityHeat ?? 0.0f;
+        result["unlocked_permits"] = new Godot.Collections.Array<string>(records.UnlockedPermits ?? new List<string>());
         result["results_visible"] = _currentScreen == ShellScreen.Results;
         return result;
     }
@@ -904,6 +930,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _creditsScreen = BuildCreditsScreen();
         _resultsScreen = BuildResultsScreen();
         _crownGarageScreen = BuildCrownGarageScreen();
+        _permitsScreen = BuildPermitsScreen();
 
         _crtWarp.AddChild(_mainMenuScreen);
         _crtWarp.AddChild(_multiplayerScreen);
@@ -913,6 +940,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crtWarp.AddChild(_creditsScreen);
         _crtWarp.AddChild(_resultsScreen);
         _crtWarp.AddChild(_crownGarageScreen);
+        _crtWarp.AddChild(_permitsScreen);
 
         ConfigureScreenFocus(_mainMenuScreen);
         ConfigureScreenFocus(_multiplayerScreen);
@@ -921,6 +949,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         ConfigureScreenFocus(_creditsScreen);
         ConfigureScreenFocus(_resultsScreen);
         ConfigureScreenFocus(_crownGarageScreen);
+        ConfigureScreenFocus(_permitsScreen);
 
         _audioButton = MakePixelButton("AUDIO ON", true, 112.0f, 34.0f);
         _audioButton.Name = "AudioToggleButton";
@@ -1323,6 +1352,19 @@ public partial class RetroNeonCabShell : CanvasLayer
 
         _timerLabel = MakeLabel("03:00", _fontOrbitron, 26, Colors.White, HorizontalAlignment.Center);
         hudRow.AddChild(WrapPill("TimerPill", _timerLabel, Hex("79f5fa"), 156.0f, 60.0f));
+
+        _districtHudLabel = MakeLabel("DOWNTOWN CORE", _fontOrbitron, 18, Hex("79f5fa"), HorizontalAlignment.Left);
+        _districtHudLabel.Name = "DistrictHudLabel";
+        _districtHudLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
+        _districtHudLabel.AnchorLeft = 0.0f;
+        _districtHudLabel.AnchorTop = 0.0f;
+        _districtHudLabel.OffsetLeft = 36.0f;
+        _districtHudLabel.OffsetTop = 98.0f;
+        _districtHudLabel.OffsetRight = 560.0f;
+        _districtHudLabel.OffsetBottom = 132.0f;
+        _districtHudLabel.AddThemeColorOverride("font_outline_color", Hex("080c20"));
+        _districtHudLabel.AddThemeConstantOverride("outline_size", 5);
+        screen.AddChild(_districtHudLabel);
 
         HBoxContainer hudRowRight = new()
         {
@@ -1870,9 +1912,11 @@ public partial class RetroNeonCabShell : CanvasLayer
         _creditsScreen.Visible = screen == ShellScreen.Credits;
         _resultsScreen.Visible = screen == ShellScreen.Results;
         _crownGarageScreen.Visible = screen == ShellScreen.CrownGarage;
+        if (_permitsScreen != null)
+            _permitsScreen.Visible = screen == ShellScreen.Permits;
         if (_scanlineOverlay != null)
             _scanlineOverlay.Visible = _scanlinesEnabled && screen == ShellScreen.Gameplay;
-        _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits;
+        _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits || screen == ShellScreen.Permits;
 
         bool gameplayAudio = screen == ShellScreen.Gameplay ||
             screen == ShellScreen.Paused ||
@@ -1918,6 +1962,134 @@ public partial class RetroNeonCabShell : CanvasLayer
             RefreshCrownGarage();
             _crownSwatchButtons[_crownPaintIndex].GrabFocus();
         }
+        else if (screen == ShellScreen.Permits && _permitsScreen != null)
+        {
+            RefreshPermitsScreen();
+            FocusFirstButton(_permitsScreen);
+        }
+    }
+
+    private void OnDistrictChanged(int districtIndex)
+    {
+        if (OnHighway)
+            return;
+        string name = DistrictRules.GetDistrictName(districtIndex);
+        TriggerFloatingCash($"ENTERING {name.ToUpperInvariant()}", Hex("79f5fa"));
+    }
+
+    private void OnAlertBannerRequested(string text)
+    {
+        if (!string.IsNullOrWhiteSpace(text))
+            TriggerFloatingCash(text, Hex("ff4276"));
+    }
+
+    private void OnSectorChanged(int sectorIndex)
+    {
+        string name = DistrictRules.GetSectorName(sectorIndex);
+        TriggerFloatingCash($"SECTOR: {name.ToUpperInvariant()}", Hex("fcd34d"));
+    }
+
+    private Control BuildPermitsScreen()
+    {
+        Control screen = FullRectControl("PermitsScreen");
+        screen.MouseFilter = Control.MouseFilterEnum.Stop;
+        screen.AddChild(FullRectColor("PermitsBackdrop", new Color(0.02f, 0.04f, 0.14f, 0.96f)));
+
+        var vbox = new VBoxContainer
+        {
+            Name = "PermitsColumn",
+            AnchorLeft = 0.1f,
+            AnchorRight = 0.9f,
+            AnchorTop = 0.08f,
+            AnchorBottom = 0.92f
+        };
+        vbox.AddThemeConstantOverride("separation", 14);
+        screen.AddChild(vbox);
+
+        Label title = MakeLabel("DISPATCHER PERMITS", _fontOrbitron, 38, Hex("79f5fa"), HorizontalAlignment.Center);
+        vbox.AddChild(title);
+
+        _permitsScrapLabel = MakeLabel("SCRAP: 0   •   RANK: 1", _fontBody, 24, Hex("f5c451"), HorizontalAlignment.Center);
+        _permitsScrapLabel.Name = "PermitsScrapLabel";
+        vbox.AddChild(_permitsScrapLabel);
+
+        var scroll = new ScrollContainer { Name = "PermitsScroll", SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        vbox.AddChild(scroll);
+
+        var list = new VBoxContainer { Name = "PermitsList", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        list.AddThemeConstantOverride("separation", 12);
+        scroll.AddChild(list);
+
+        foreach (PermitCatalog.PermitDef permit in PermitCatalog.All)
+        {
+            var card = new PanelContainer { Name = $"PermitCard_{permit.Id}" };
+            card.AddThemeStyleboxOverride("panel", MakePillStyle(Hex("35e7f2")));
+            var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("separation", 16);
+            card.AddChild(row);
+
+            var info = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            info.AddChild(MakeLabel(permit.Name.ToUpperInvariant(), _fontOrbitron, 22, Colors.White, HorizontalAlignment.Left));
+            info.AddChild(MakeLabel(permit.Description, _fontBody, 18, Hex("9ad9ff"), HorizontalAlignment.Left));
+            Label status = MakeLabel($"RANK {permit.RequiredRank}  •  {permit.ScrapCost} SCRAP", _fontBody, 18, Hex("fcd34d"), HorizontalAlignment.Left);
+            _permitStatusLabels[permit.Id] = status;
+            info.AddChild(status);
+            row.AddChild(info);
+
+            string id = permit.Id;
+            Button btn = MakePixelButton("UNLOCK", false, 180.0f, 54.0f);
+            btn.Name = $"PermitButton_{id}";
+            btn.Pressed += () => TryPurchasePermit(id);
+            _permitButtons[id] = btn;
+            row.AddChild(btn);
+
+            list.AddChild(card);
+        }
+
+        Button back = MakePixelButton("BACK", false, 200.0f, 56.0f);
+        back.Name = "PermitsBackButton";
+        back.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        back.Pressed += () => ShowScreen(ShellScreen.Main);
+        vbox.AddChild(back);
+
+        return screen;
+    }
+
+    private void RefreshPermitsScreen()
+    {
+        RunRecordManager.RunRecordData records = RunRecordManager.Load();
+        if (_permitsScrapLabel != null)
+            _permitsScrapLabel.Text = $"SCRAP: {records.Scrap}   •   RANK: {records.DispatchRank}";
+
+        foreach (PermitCatalog.PermitDef permit in PermitCatalog.All)
+        {
+            bool owned = RunRecordManager.HasPermit(records, permit.Id);
+            bool canBuy = PermitCatalog.CanUnlock(permit.Id, records.DispatchRank, records.Scrap, records.UnlockedPermits);
+            if (_permitStatusLabels.TryGetValue(permit.Id, out Label status))
+            {
+                status.Text = owned
+                    ? "PERMIT ACTIVE"
+                    : $"REQ RANK {permit.RequiredRank}  •  {permit.ScrapCost} SCRAP";
+                status.AddThemeColorOverride("font_color", owned ? Hex("66ff99") : canBuy ? Hex("fcd34d") : Hex("ff77a2"));
+            }
+            if (_permitButtons.TryGetValue(permit.Id, out Button btn))
+            {
+                btn.Text = owned ? "OWNED" : $"BUY ({permit.ScrapCost})";
+                btn.Disabled = !canBuy;
+            }
+        }
+    }
+
+    public bool TryPurchasePermit(string permitId)
+    {
+        bool ok = RunRecordManager.TryUnlockPermit(permitId);
+        if (ok)
+        {
+            TaxiMode.Instance?.RefreshPermitCache();
+            RefreshDispatchRankLabel();
+        }
+        RefreshPermitsScreen();
+        return ok;
     }
 
     private void ResetRunHud()
@@ -2042,6 +2214,16 @@ public partial class RetroNeonCabShell : CanvasLayer
                 _statusLabel.AddThemeColorOverride("font_color", healthER <= 30 ? Hex("f5c451") : Hex("00f0ff"));
             }
             _cachedErState = erState;
+            if (_districtHudLabel != null)
+            {
+                string sectorText = DistrictRules.GetSectorName(erMode.CurrentSector).ToUpperInvariant();
+                if (sectorText != _districtHudText)
+                {
+                    _districtHudText = sectorText;
+                    _districtHudLabel.Text = sectorText;
+                    _districtHudLabel.AddThemeColorOverride("font_color", Hex("fcd34d"));
+                }
+            }
 
             return;
         }
@@ -2062,6 +2244,18 @@ public partial class RetroNeonCabShell : CanvasLayer
                 _shiftTag.Text = mode.EndlessRunActive
                     ? $"SHIFT {_cachedShift}  //  QUOTA  ${earned} / ${_cachedQuota}"
                     : $"TARGET  ${_cachedQuota}";
+            }
+            if (_districtHudLabel != null)
+            {
+                string districtName = DistrictRules.GetDistrictName(mode.CurrentPlayerDistrict).ToUpperInvariant();
+                int heatPct = Mathf.RoundToInt(mode.CityHeat);
+                string districtText = heatPct > 0 ? $"{districtName}  •  HEAT {heatPct}%" : districtName;
+                if (districtText != _districtHudText)
+                {
+                    _districtHudText = districtText;
+                    _districtHudLabel.Text = districtText;
+                    _districtHudLabel.AddThemeColorOverride("font_color", heatPct >= 75 ? Hex("ff4276") : Hex("79f5fa"));
+                }
             }
         }
         if (_scoreLabel != null && cash != _cachedScore)
