@@ -6,7 +6,7 @@ using System;
 /// </summary>
 public static class ProgressionRules
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
     public const int BountyCashReward = 125;
     public const int BountyScrapReward = 25;
     public const int BountyXpReward = 60;

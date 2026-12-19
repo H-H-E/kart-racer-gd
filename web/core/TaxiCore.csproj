@@ -19,5 +19,6 @@
     <Compile Include="../../modes/PermitCatalog.cs" />
     <Compile Include="../../modes/DistrictRules.cs" />
     <Compile Include="../../modes/RivalArchetypeRules.cs" />
+    <Compile Include="../../modes/WeaponCatalog.cs" />
   </ItemGroup>
 </Project>

@@ -69,6 +69,14 @@ public partial class Program
         => (int)RivalArchetypeRules.PickForShiftAndDistrict(shift, districtIndex, roll);
 
     [JSExport]
+    public static bool CanCraftWeapon(string id, int currentTier, int scrap, int neon, int tech)
+        => WeaponCatalog.CanCraftOrUpgrade(id, currentTier, scrap, neon, tech);
+
+    [JSExport]
+    public static string WeaponStatsJson(string id, int tier)
+        => WeaponCatalog.WeaponStatsJson(id, tier);
+
+    [JSExport]
     public static int XpForRank(int rank) => ProgressionRules.XpForNextRank(rank);
 
     [JSExport]

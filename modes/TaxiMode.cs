@@ -1186,6 +1186,10 @@ public partial class TaxiMode : Node3D
         _districtFaresRun[dIdx]++;
         if (dIdx == (int)DistrictRules.DistrictId.Docks && HasLocalPermitForDistrict(dIdx))
             _extraBonusScrapRun += DistrictRules.DocksExpressBonusScrap;
+        else if (dIdx == (int)DistrictRules.DistrictId.Harbor)
+            RunRecordManager.AwardResources(0, WeaponCatalog.HarborFareNeonCells, 0);
+        else if (dIdx == (int)DistrictRules.DistrictId.Ringway)
+            RunRecordManager.AwardResources(0, 0, WeaponCatalog.RingwayFareTech);
 
         _styleTipsRun += Math.Max(0, breakdown.StyleTip);
         _highestSingleFareRun = Math.Max(_highestSingleFareRun, breakdown.FinalPayout);
@@ -1229,6 +1233,12 @@ public partial class TaxiMode : Node3D
             AlertBannerRequested?.Invoke("INTERCEPTOR WRECKED! HEAT CLEARED");
         }
 
+        int techDrop = isInterceptor
+            ? WeaponCatalog.InterceptorTechDrop
+            : archetype == RivalArchetypeRules.RivalArchetype.Gunner
+                ? WeaponCatalog.GunnerTechDrop
+                : 0;
+
         var bounty = new BountyCrate
         {
             Name = $"BountyCrate_{rivalPeerId}_{Time.GetTicksMsec()}",
@@ -1238,6 +1248,7 @@ public partial class TaxiMode : Node3D
             ScrapMultiplier = spec.ScrapMultiplier,
             BonusXp = isInterceptor ? DistrictRules.InterceptorXpBounty : 0,
             IsInterceptorBounty = isInterceptor,
+            TechAmount = techDrop,
             Position = new Vector3(wreckPos.X, 0.1f, wreckPos.Z)
         };
         AddChild(bounty);

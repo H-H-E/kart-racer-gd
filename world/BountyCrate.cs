@@ -16,6 +16,8 @@ public partial class BountyCrate : Area3D
     [Export] public float ScrapMultiplier = 1.0f;
     [Export] public int BonusXp = 0;
     [Export] public bool IsInterceptorBounty = false;
+    [Export] public int NeonAmount = 0;
+    [Export] public int TechAmount = 0;
 
     private Node3D _visual;
     private float _remainingLifetime = LifetimeSeconds;
@@ -175,13 +177,17 @@ public partial class BountyCrate : Area3D
         TaxiMode.Instance?.AddCashScore(peerId, cashReward);
         GameManager.Instance?.TryGrantNitrous(peerId, 1, 3);
         TaxiMode.Instance?.RecordBountyCollected(peerId, extraScrap, BonusXp);
+        if (NeonAmount > 0 || TechAmount > 0)
+            RunRecordManager.AwardResources(0, NeonAmount, TechAmount);
 
         if (kart.IsLocalPlayer)
         {
             AudioManager.Instance?.PlayLocal(AudioManager.Cue.Cash, -1.0f, 1.08f);
             string xpTag = BonusXp > 0 ? $" • +{BonusXp} XP" : "";
+            string techTag = TechAmount > 0 ? $" • +{TechAmount} TECH" : "";
+            string neonTag = NeonAmount > 0 ? $" • +{NeonAmount} NEON" : "";
             RetroNeonCabShell.Instance?.TriggerFloatingCash(
-                $"+${cashReward} BOUNTY • +{scrapReward} SCRAP{xpTag}",
+                $"+${cashReward} BOUNTY • +{scrapReward} SCRAP{neonTag}{techTag}{xpTag}",
                 new Color(1.0f, 0.84f, 0.2f));
         }
         else

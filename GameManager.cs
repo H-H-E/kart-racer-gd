@@ -179,6 +179,12 @@ public partial class GameManager : Node
             int masteryLevel = CabPerkRules.ComputeMasteryLevel(masteryXp);
             if (CabPerkRules.GrantsStartingNitrous(masteryLevel))
                 TryGrantNitrous(1, 1, 3);
+            if (!string.IsNullOrEmpty(records.EquippedStartingWeaponId))
+            {
+                int tier = RunRecordManager.GetWeaponTier(records, records.EquippedStartingWeaponId);
+                if (tier >= 1)
+                    EquipCraftedWeapon(1, records.EquippedStartingWeaponId, tier);
+            }
         }
 
         int aiCount = Mathf.Clamp(SoloAiCount, 0, 6);
@@ -943,10 +949,12 @@ public partial class GameManager : Node
     {
         public WeaponClass Class;
         public int Ammo;
+        public int MaxAmmo = 6;
+        public int Tier = 1;
         public string WeaponId = "";
         public bool IsDepleted => Ammo <= 0;
-        public string DisplayName => WeaponId == "emp_shunt"
-            ? "EMP SHUNT"
+        public string DisplayName => !string.IsNullOrEmpty(WeaponId) && (Class == WeaponClass.Special)
+            ? WeaponCatalog.GetShortLabel(WeaponId)
             : Class == WeaponClass.Rocket ? "ROCKET" : Class == WeaponClass.Assault ? "ASSAULT" : "SPECIAL";
     }
 
@@ -1182,16 +1190,43 @@ public partial class GameManager : Node
             SyncPlayerState(id, state.Score, state.Money, state.Health);
     }
 
-    public bool TryPurchaseAmmo(int id, Weapon w, int cost)
+    public bool TryPurchaseAmmo(int id, int cost)
     {
-        if (_playerStates.TryGetValue(id, out var state) && state.Money >= cost && w != null)
+        if (!_playerStates.TryGetValue(id, out var state) || state.CurrentWeapon == null || state.Money < cost)
+            return false;
+        int maxAmmo = Math.Max(state.CurrentWeapon.MaxAmmo, state.CurrentWeapon.Ammo);
+        if (state.CurrentWeapon.Ammo >= maxAmmo)
+            return false;
+        state.Money -= cost;
+        state.CurrentWeapon.Ammo = maxAmmo;
+        SyncPlayerState(id, state.Score, state.Money, state.Health);
+        SyncWeaponState(id);
+        return true;
+    }
+
+    public bool TryPurchaseAmmo(int id, Weapon w, int cost) => TryPurchaseAmmo(id, cost);
+
+    public bool EquipCraftedWeapon(int id, string weaponId, int tier)
+    {
+        if (!_playerStates.TryGetValue(id, out var state))
+            return false;
+        var def = WeaponCatalog.Find(weaponId);
+        if (def == null)
+            return false;
+        int clampedTier = Mathf.Clamp(tier, 1, 2);
+        int baseAmmo = WeaponCatalog.GetAmmo(def.Value.Id, clampedTier);
+        if (HasSkill(id, "overclocked_ordnance"))
+            baseAmmo = Mathf.CeilToInt(baseAmmo * 1.5f);
+        state.CurrentWeapon = new Weapon
         {
-            state.Money -= cost;
-            w.Ammo = 10;
-            SyncPlayerState(id, state.Score, state.Money, state.Health);
-            return true;
-        }
-        return false;
+            Class = WeaponClass.Special,
+            WeaponId = def.Value.Id,
+            Tier = clampedTier,
+            Ammo = baseAmmo,
+            MaxAmmo = baseAmmo
+        };
+        SyncWeaponState(id);
+        return true;
     }
 
     public bool AddNudgeCharge(int id)

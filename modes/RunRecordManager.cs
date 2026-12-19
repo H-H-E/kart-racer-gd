@@ -42,6 +42,12 @@ public static class RunRecordManager
         public List<string> UnlockedPermits { get; set; } = new() { "permit_downtown" };
         public int[] DistrictFaresDelivered { get; set; } = new int[DistrictRules.DistrictCount];
         public int LifetimeInterceptorsWrecked { get; set; } = 0;
+
+        // Stage 04 (SchemaVersion 5) 3-Resource Economy & Craftable Special Weapons
+        public int NeonCells { get; set; } = 0;
+        public int ContrabandTech { get; set; } = 0;
+        public Dictionary<string, int> CraftedWeapons { get; set; } = new();
+        public string EquippedStartingWeaponId { get; set; } = string.Empty;
     }
 
     private static int[] NormalizeIntArray(int[] raw, int length)
@@ -73,6 +79,19 @@ public static class RunRecordManager
         return result;
     }
 
+    private static Dictionary<string, int> NormalizeCraftedWeapons(Dictionary<string, int> raw)
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (raw == null)
+            return result;
+        foreach (var kv in raw)
+        {
+            if (WeaponCatalog.Find(kv.Key) != null && kv.Value >= 1)
+                result[kv.Key.Trim()] = Math.Clamp(kv.Value, 1, 2);
+        }
+        return result;
+    }
+
     public static RunRecordData Load()
     {
         if (!FileAccess.FileExists(ResolvedRecordsFilePath))
@@ -97,10 +116,16 @@ public static class RunRecordManager
                 data.LifetimeEndlessTakedowns = Math.Max(0, data.LifetimeEndlessTakedowns);
                 data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
                 data.LifetimeInterceptorsWrecked = Math.Max(0, data.LifetimeInterceptorsWrecked);
+                data.NeonCells = Math.Max(0, data.NeonCells);
+                data.ContrabandTech = Math.Max(0, data.ContrabandTech);
             }
             data.CabMasteryXp = NormalizeIntArray(data.CabMasteryXp, CabPerkRules.VehicleCount);
             data.UnlockedPermits = NormalizePermits(data.UnlockedPermits);
             data.DistrictFaresDelivered = NormalizeIntArray(data.DistrictFaresDelivered, DistrictRules.DistrictCount);
+            data.CraftedWeapons = NormalizeCraftedWeapons(data.CraftedWeapons);
+            data.EquippedStartingWeaponId = data.EquippedStartingWeaponId != null && data.CraftedWeapons.ContainsKey(data.EquippedStartingWeaponId)
+                ? data.EquippedStartingWeaponId
+                : string.Empty;
             data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
             return data;
         }
@@ -116,8 +141,14 @@ public static class RunRecordManager
         data.CabMasteryXp = NormalizeIntArray(data.CabMasteryXp, CabPerkRules.VehicleCount);
         data.UnlockedPermits = NormalizePermits(data.UnlockedPermits);
         data.DistrictFaresDelivered = NormalizeIntArray(data.DistrictFaresDelivered, DistrictRules.DistrictCount);
+        data.CraftedWeapons = NormalizeCraftedWeapons(data.CraftedWeapons);
+        data.EquippedStartingWeaponId = data.EquippedStartingWeaponId != null && data.CraftedWeapons.ContainsKey(data.EquippedStartingWeaponId)
+            ? data.EquippedStartingWeaponId
+            : string.Empty;
         data.TotalSkillDraftsBought = Math.Max(0, data.TotalSkillDraftsBought);
         data.LifetimeInterceptorsWrecked = Math.Max(0, data.LifetimeInterceptorsWrecked);
+        data.NeonCells = Math.Max(0, data.NeonCells);
+        data.ContrabandTech = Math.Max(0, data.ContrabandTech);
         data.DispatchRank = ProgressionRules.ComputeRankFromTotalXp(data.DispatchXp);
         using var file = FileAccess.Open(ResolvedRecordsFilePath, FileAccess.ModeFlags.Write);
         if (file == null)
@@ -125,6 +156,68 @@ public static class RunRecordManager
 
         string json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
         file.StoreString(json);
+    }
+
+    public static void AwardResources(int scrapDelta, int neonDelta, int techDelta)
+    {
+        if (scrapDelta <= 0 && neonDelta <= 0 && techDelta <= 0)
+            return;
+        RunRecordData current = Load();
+        current.Scrap += Math.Max(0, scrapDelta);
+        current.NeonCells += Math.Max(0, neonDelta);
+        current.ContrabandTech += Math.Max(0, techDelta);
+        Save(current);
+    }
+
+    public static int GetWeaponTier(RunRecordData data, string weaponId)
+    {
+        if (data?.CraftedWeapons == null || string.IsNullOrWhiteSpace(weaponId))
+            return 0;
+        return data.CraftedWeapons.TryGetValue(weaponId.Trim(), out int tier) ? Math.Clamp(tier, 0, 2) : 0;
+    }
+
+    public static bool TryCraftOrUpgradeWeapon(string weaponId)
+    {
+        WeaponCatalog.WeaponDef? found = WeaponCatalog.Find(weaponId);
+        if (found == null)
+            return false;
+        RunRecordData current = Load();
+        int tier = GetWeaponTier(current, found.Value.Id);
+        if (!WeaponCatalog.CanCraftOrUpgrade(found.Value.Id, tier, current.Scrap, current.NeonCells, current.ContrabandTech))
+            return false;
+
+        if (tier <= 0)
+        {
+            current.Scrap -= found.Value.CraftScrap;
+            current.NeonCells -= found.Value.CraftNeon;
+            current.ContrabandTech -= found.Value.CraftTech;
+            current.CraftedWeapons[found.Value.Id] = 1;
+        }
+        else
+        {
+            current.Scrap -= found.Value.UpgradeScrap;
+            current.NeonCells -= found.Value.UpgradeNeon;
+            current.ContrabandTech -= found.Value.UpgradeTech;
+            current.CraftedWeapons[found.Value.Id] = 2;
+        }
+        Save(current);
+        return true;
+    }
+
+    public static bool TryEquipStartingWeapon(string weaponId)
+    {
+        RunRecordData current = Load();
+        if (string.IsNullOrWhiteSpace(weaponId))
+        {
+            current.EquippedStartingWeaponId = string.Empty;
+            Save(current);
+            return true;
+        }
+        if (GetWeaponTier(current, weaponId) < 1)
+            return false;
+        current.EquippedStartingWeaponId = weaponId.Trim();
+        Save(current);
+        return true;
     }
 
     public static bool HasPermit(RunRecordData data, string permitId)

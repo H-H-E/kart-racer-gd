@@ -88,6 +88,7 @@ public partial class WebBake : Node
                 permits=PermitCatalog.All,
                 districts=new { names=DistrictRules.DistrictNames, sectorNames=DistrictRules.HighwaySectorNames, maxHalfX, maxHalfZ },
                 rivalArchetypes=RivalArchetypeRules.All,
+                weapons=new { ammoReloadCost=WeaponCatalog.AmmoReloadCost, craftables=WeaponCatalog.Craftables },
                 cars=Kart.VehicleArchetypes.Select((v,i)=>new {v.Name,v.Subtitle,v.MaxSpeed,v.Acceleration,v.SteeringSpeed,
                     v.DriftChargeMultiplier,v.PanicDampener, unlock=VehicleUnlocks.Get(i)}),
                 roads=new { xs=intersections.Select(v=>v.X).Distinct().Order(), zs=intersections.Select(v=>v.Z).Distinct().Order() },

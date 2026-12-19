@@ -276,16 +276,28 @@ public partial class RepairShop : Area3D
         {
             GD.Print($"RepairShop: peer {repair.PeerId} boarded mid-repair; refunding cost.");
         }
-        else if (GameManager.Instance != null && GameManager.Instance.TryPurchaseRepair(repair.PeerId, repair.Cost))
+        else if (GameManager.Instance != null)
         {
-            kart.BroadcastFareCompletedAudio();
-            kart.TriggerSpeechBubble($"PIT STOP — ${repair.Cost}");
-            GD.Print($"RepairShop: peer {repair.PeerId} repaired for ${repair.Cost}.");
-        }
-        else
-        {
-            kart.TriggerSpeechBubble("REPAIR DENIED — INSUFFICIENT CASH");
-            GD.Print($"RepairShop: peer {repair.PeerId} could not afford ${repair.Cost}.");
+            int hp = GameManager.Instance.GetPlayerHealth(repair.PeerId);
+            bool didRepair = false;
+            bool didReload = false;
+            if (hp < 100 && GameManager.Instance.TryPurchaseRepair(repair.PeerId, repair.Cost))
+                didRepair = true;
+            var wep = GameManager.Instance.GetPlayerWeapon(repair.PeerId);
+            if (wep != null && wep.Ammo < Math.Max(wep.MaxAmmo, 1) && GameManager.Instance.TryPurchaseAmmo(repair.PeerId, WeaponCatalog.AmmoReloadCost))
+                didReload = true;
+
+            if (didRepair || didReload)
+            {
+                kart.BroadcastFareCompletedAudio();
+                string msg = didRepair && didReload ? "REPAIRED & RELOADED" : didReload ? $"AMMO RELOADED — ${WeaponCatalog.AmmoReloadCost}" : $"PIT STOP — ${repair.Cost}";
+                kart.TriggerSpeechBubble(msg);
+            }
+            else
+            {
+                kart.TriggerSpeechBubble("REPAIR DENIED — INSUFFICIENT CASH");
+                GD.Print($"RepairShop: peer {repair.PeerId} could not afford ${repair.Cost}.");
+            }
         }
 
         kart.SetControlsEnabled(true);
@@ -297,11 +309,14 @@ public partial class RepairShop : Area3D
         int peerId = kart.OwnerPeerId;
 
         if (kart.ActivePassenger.HasValue) return "DROP OFF PASSENGER FIRST";
-        if (GameManager.Instance.GetPlayerHealth(peerId) >= 100) return "ALREADY AT FULL HEALTH";
+        bool needsRepair = GameManager.Instance.GetPlayerHealth(peerId) < 100;
+        var wep = GameManager.Instance.GetPlayerWeapon(peerId);
+        bool needsAmmo = wep != null && wep.Ammo < Math.Max(wep.MaxAmmo, 1);
+        if (!needsRepair && !needsAmmo) return "ALREADY AT FULL HEALTH";
 
-        int cost = ComputeCost(peerId);
-        if (GameManager.Instance.GetPlayerMoney(peerId) < cost) return $"NEED ${cost} TO REPAIR";
-        if (kart.LinearVelocity.Length() >= StopSpeedThreshold) return "STOP TO REPAIR";
+        int cost = (needsRepair ? ComputeCost(peerId) : 0) + (needsAmmo ? WeaponCatalog.AmmoReloadCost : 0);
+        if (GameManager.Instance.GetPlayerMoney(peerId) < cost) return $"NEED ${cost} FOR PIT STOP";
+        if (kart.LinearVelocity.Length() >= StopSpeedThreshold) return needsAmmo && !needsRepair ? "STOP TO RELOAD" : "STOP TO REPAIR";
 
         return $"PIT STOP — REPAIR FOR ${cost}";
     }

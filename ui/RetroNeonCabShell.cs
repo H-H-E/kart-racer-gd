@@ -21,7 +21,8 @@ public partial class RetroNeonCabShell : CanvasLayer
         Credits,
         Results,
         CrownGarage,
-        Permits
+        Permits,
+        ChopShop
     }
 
     public static RetroNeonCabShell Instance { get; private set; }
@@ -37,6 +38,11 @@ public partial class RetroNeonCabShell : CanvasLayer
     private Control _resultsScreen;
     private Control _crownGarageScreen;
     private Control _permitsScreen;
+    private Control _chopShopScreen;
+    private Label _chopShopResourceLabel;
+    private readonly Dictionary<string, Label> _chopShopStatusLabels = new();
+    private readonly Dictionary<string, Button> _chopShopButtons = new();
+    private readonly Dictionary<string, Button> _chopShopEquipButtons = new();
     private Label _permitsScrapLabel;
     private readonly Dictionary<string, Label> _permitStatusLabels = new();
     private readonly Dictionary<string, Button> _permitButtons = new();
@@ -449,6 +455,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         AddVisibleScreen(visibleScreens, _settingsScreen, "settings");
         AddVisibleScreen(visibleScreens, _crownGarageScreen, "crown_garage");
         AddVisibleScreen(visibleScreens, _permitsScreen, "permits");
+        AddVisibleScreen(visibleScreens, _chopShopScreen, "chop_shop");
         AddVisibleScreen(visibleScreens, _creditsScreen, "credits");
         AddVisibleScreen(visibleScreens, _resultsScreen, "results");
 
@@ -494,6 +501,9 @@ public partial class RetroNeonCabShell : CanvasLayer
         result["highway_sector"] = endless?.CurrentSector ?? 0;
         result["city_heat"] = taxi?.CityHeat ?? 0.0f;
         result["unlocked_permits"] = new Godot.Collections.Array<string>(records.UnlockedPermits ?? new List<string>());
+        result["neon_cells"] = records.NeonCells;
+        result["contraband_tech"] = records.ContrabandTech;
+        result["equipped_starting_weapon"] = records.EquippedStartingWeaponId ?? string.Empty;
         result["results_visible"] = _currentScreen == ShellScreen.Results;
         return result;
     }
@@ -931,6 +941,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _resultsScreen = BuildResultsScreen();
         _crownGarageScreen = BuildCrownGarageScreen();
         _permitsScreen = BuildPermitsScreen();
+        _chopShopScreen = BuildChopShopScreen();
 
         _crtWarp.AddChild(_mainMenuScreen);
         _crtWarp.AddChild(_multiplayerScreen);
@@ -941,6 +952,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crtWarp.AddChild(_resultsScreen);
         _crtWarp.AddChild(_crownGarageScreen);
         _crtWarp.AddChild(_permitsScreen);
+        _crtWarp.AddChild(_chopShopScreen);
 
         ConfigureScreenFocus(_mainMenuScreen);
         ConfigureScreenFocus(_multiplayerScreen);
@@ -950,6 +962,7 @@ public partial class RetroNeonCabShell : CanvasLayer
         ConfigureScreenFocus(_resultsScreen);
         ConfigureScreenFocus(_crownGarageScreen);
         ConfigureScreenFocus(_permitsScreen);
+        ConfigureScreenFocus(_chopShopScreen);
 
         _audioButton = MakePixelButton("AUDIO ON", true, 112.0f, 34.0f);
         _audioButton.Name = "AudioToggleButton";
@@ -1914,9 +1927,11 @@ public partial class RetroNeonCabShell : CanvasLayer
         _crownGarageScreen.Visible = screen == ShellScreen.CrownGarage;
         if (_permitsScreen != null)
             _permitsScreen.Visible = screen == ShellScreen.Permits;
+        if (_chopShopScreen != null)
+            _chopShopScreen.Visible = screen == ShellScreen.ChopShop;
         if (_scanlineOverlay != null)
             _scanlineOverlay.Visible = _scanlinesEnabled && screen == ShellScreen.Gameplay;
-        _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits || screen == ShellScreen.Permits;
+        _audioButton.Visible = screen == ShellScreen.Main || screen == ShellScreen.Multiplayer || screen == ShellScreen.Settings || screen == ShellScreen.Credits || screen == ShellScreen.Permits || screen == ShellScreen.ChopShop;
 
         bool gameplayAudio = screen == ShellScreen.Gameplay ||
             screen == ShellScreen.Paused ||
@@ -1967,6 +1982,126 @@ public partial class RetroNeonCabShell : CanvasLayer
             RefreshPermitsScreen();
             FocusFirstButton(_permitsScreen);
         }
+        else if (screen == ShellScreen.ChopShop && _chopShopScreen != null)
+        {
+            RefreshChopShopScreen();
+            FocusFirstButton(_chopShopScreen);
+        }
+    }
+
+    private Control BuildChopShopScreen()
+    {
+        Control screen = FullRectControl("ChopShopScreen");
+        screen.MouseFilter = Control.MouseFilterEnum.Stop;
+        screen.AddChild(FullRectColor("ChopShopBackdrop", new Color(0.03f, 0.02f, 0.12f, 0.96f)));
+
+        var vbox = new VBoxContainer
+        {
+            Name = "ChopShopColumn",
+            AnchorLeft = 0.08f,
+            AnchorRight = 0.92f,
+            AnchorTop = 0.08f,
+            AnchorBottom = 0.92f
+        };
+        vbox.AddThemeConstantOverride("separation", 12);
+        screen.AddChild(vbox);
+
+        vbox.AddChild(MakeLabel("GARAGE CHOP-SHOP", _fontOrbitron, 38, Hex("ff6187"), HorizontalAlignment.Center));
+        _chopShopResourceLabel = MakeLabel("SCRAP: 0  •  NEON: 0  •  TECH: 0", _fontBody, 24, Hex("f5c451"), HorizontalAlignment.Center);
+        _chopShopResourceLabel.Name = "ChopShopResourceLabel";
+        vbox.AddChild(_chopShopResourceLabel);
+
+        var scroll = new ScrollContainer { Name = "ChopShopScroll", SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        vbox.AddChild(scroll);
+        var list = new VBoxContainer { Name = "ChopShopList", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        list.AddThemeConstantOverride("separation", 10);
+        scroll.AddChild(list);
+
+        foreach (WeaponCatalog.WeaponDef def in WeaponCatalog.Craftables)
+        {
+            var card = new PanelContainer { Name = $"ChopCard_{def.Id}" };
+            card.AddThemeStyleboxOverride("panel", MakePillStyle(Hex("ff6187")));
+            var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            row.AddThemeConstantOverride("separation", 12);
+            card.AddChild(row);
+
+            var info = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            info.AddChild(MakeLabel(def.Name, _fontOrbitron, 21, Colors.White, HorizontalAlignment.Left));
+            info.AddChild(MakeLabel(def.DropHint, _fontBody, 17, Hex("9ad9ff"), HorizontalAlignment.Left));
+            Label status = MakeLabel("", _fontBody, 18, Hex("fcd34d"), HorizontalAlignment.Left);
+            _chopShopStatusLabels[def.Id] = status;
+            info.AddChild(status);
+            row.AddChild(info);
+
+            string id = def.Id;
+            Button craftBtn = MakePixelButton("CRAFT", false, 170.0f, 52.0f);
+            craftBtn.Name = $"CraftButton_{id}";
+            craftBtn.Pressed += () => TryCraftWeapon(id);
+            _chopShopButtons[id] = craftBtn;
+            row.AddChild(craftBtn);
+
+            Button equipBtn = MakePixelButton("EQUIP", false, 140.0f, 52.0f);
+            equipBtn.Name = $"EquipStartButton_{id}";
+            equipBtn.Pressed += () => TryEquipStartingWeapon(id);
+            _chopShopEquipButtons[id] = equipBtn;
+            row.AddChild(equipBtn);
+
+            list.AddChild(card);
+        }
+
+        Button back = MakePixelButton("BACK", false, 200.0f, 56.0f);
+        back.Name = "ChopShopBackButton";
+        back.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+        back.Pressed += () => ShowScreen(ShellScreen.Main);
+        vbox.AddChild(back);
+        return screen;
+    }
+
+    private void RefreshChopShopScreen()
+    {
+        var records = RunRecordManager.Load();
+        if (_chopShopResourceLabel != null)
+            _chopShopResourceLabel.Text = $"SCRAP: {records.Scrap}  •  NEON: {records.NeonCells}  •  TECH: {records.ContrabandTech}";
+
+        foreach (WeaponCatalog.WeaponDef def in WeaponCatalog.Craftables)
+        {
+            int tier = RunRecordManager.GetWeaponTier(records, def.Id);
+            bool canAct = WeaponCatalog.CanCraftOrUpgrade(def.Id, tier, records.Scrap, records.NeonCells, records.ContrabandTech);
+            if (_chopShopStatusLabels.TryGetValue(def.Id, out Label status))
+            {
+                status.Text = tier >= 2
+                    ? $"MK.II MAX  •  AMMO {def.AmmoMk2}  •  DMG {def.DamageMk2}"
+                    : tier == 1
+                        ? $"MK.I OWNED  •  UPGRADE: {def.UpgradeScrap}S / {def.UpgradeNeon}N / {def.UpgradeTech}T"
+                        : $"CRAFT MK.I: {def.CraftScrap}S / {def.CraftNeon}N / {def.CraftTech}T";
+            }
+            if (_chopShopButtons.TryGetValue(def.Id, out Button btn))
+            {
+                btn.Text = tier >= 2 ? "MAXED" : tier == 1 ? "UPGRADE MK.II" : "CRAFT MK.I";
+                btn.Disabled = !canAct;
+            }
+            if (_chopShopEquipButtons.TryGetValue(def.Id, out Button eq))
+            {
+                bool equipped = string.Equals(records.EquippedStartingWeaponId, def.Id, StringComparison.Ordinal);
+                eq.Text = equipped ? "EQUIPPED" : "EQUIP START";
+                eq.Disabled = tier < 1 || equipped;
+            }
+        }
+    }
+
+    public bool TryCraftWeapon(string weaponId)
+    {
+        bool ok = RunRecordManager.TryCraftOrUpgradeWeapon(weaponId);
+        RefreshDispatchRankLabel();
+        RefreshChopShopScreen();
+        return ok;
+    }
+
+    public bool TryEquipStartingWeapon(string weaponId)
+    {
+        bool ok = RunRecordManager.TryEquipStartingWeapon(weaponId);
+        RefreshChopShopScreen();
+        return ok;
     }
 
     private void OnDistrictChanged(int districtIndex)

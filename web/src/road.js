@@ -29,7 +29,7 @@ export function initRoad(g){
   const r=g.config.road
   const startBoost=g.player.masteryLevel>=4?Math.min(1,.35+.35):.35
   Object.assign(g.player,{x:0,z:r.StartZ,hp:r.VehicleHealth,speed:r.OpeningSpeed,boost:startBoost,slipstreamTimer:0,slipstreamGrace:0})
-  g.road={next:0,immune:0,chain:0,draft:0,drift:0,bonusScrap:0,bonusXp:0}
+  g.road={next:0,immune:0,chain:0,draft:0,drift:0,bonusScrap:0,bonusXp:0,neonCells:0,tech:0,lastTechMilestone:0}
   g.distance=0;g.multiplier=1;g.speedLimit=r.OpeningSpeed;g.takedowns=0;g.nearMisses=0;g.sector=0
   populate(g)
 }
@@ -40,7 +40,13 @@ export function tickRoad(g,dt){
   const nextSector=sectorForDistance(g.distance)
   if(nextSector!==g.sector){
     g.sector=nextSector
+    if(nextSector===1)s.neonCells=(s.neonCells||0)+20
     g.notice(`SECTOR: ${SECTOR_NAMES[nextSector].toUpperCase()}`,'near')
+  }
+  const techMilestone=Math.floor(g.distance/2000)
+  if(techMilestone>(s.lastTechMilestone||0)){
+    s.tech=(s.tech||0)+(techMilestone-(s.lastTechMilestone||0))*25
+    s.lastTechMilestone=techMilestone
   }
   const sectorScoreMult=1+g.sector*.1
   const sectorBoostMult=1+g.sector*.08
@@ -110,6 +116,7 @@ export function tickRoad(g,dt){
   for(const o of g.items)if(o.active&&Math.abs(p.x-o.x)<1.48&&Math.abs(p.z-o.z)<1.8){
     o.active=false
     if(o.kind==='repair')p.hp=Math.min(100,p.hp+30)
+    if(o.kind==='boost')s.neonCells=(s.neonCells||0)+6
     award(o.kind.toUpperCase(),o.kind==='cash'?175:30,o.kind==='boost'?.45:0)
   }
   if(p.z>=(s.next-r.ActiveChunksAhead+1)*r.ChunkLength){

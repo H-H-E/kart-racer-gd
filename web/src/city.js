@@ -810,6 +810,10 @@ function awardPlayerFare(g) {
   s.districtFares[fDist] = (s.districtFares[fDist] || 0) + 1;
   if (fDist === 2 && hasPermitForDistrict(g, 2)) {
     s.extraBonusScrap = (s.extraBonusScrap || 0) + 35;
+  } else if (fDist === 1) {
+    s.neonCells = (s.neonCells || 0) + 15;
+  } else if (fDist === 3) {
+    s.tech = (s.tech || 0) + 20;
   }
   if (s.activeFare.archetype === 'vip' && (s.panic || 0) <= 0.05) {
     s.cleanVips = (s.cleanVips || 0) + 1;
@@ -1049,13 +1053,15 @@ function updateRepairShop(g, dt) {
   const speed = currentPlayerSpeed(g);
   const hp = Number.isFinite(p.hp) ? p.hp : 100;
   const needsRepair = hp < 100;
-  const canAfford = (g.cash || 0) >= computeRepairCost(g, hp);
+  const needsAmmo = !!(p.weapon && Number.isFinite(p.weapon.maxAmmo) && p.weapon.ammo < p.weapon.maxAmmo);
+  const totalCost = (needsRepair ? computeRepairCost(g, hp) : 0) + (needsAmmo ? 60 : 0);
+  const canAfford = (g.cash || 0) >= totalCost;
   const blockedByPassenger = !!s.activeFare;
   const repairDur = getRepairDuration(g);
 
   shop.busy = !!s.repair.active;
   shop.progress = s.repair.active ? clamp(s.repair.elapsed / repairDur, 0, 1) : 0;
-  shop.cost = computeRepairCost(g, hp);
+  shop.cost = totalCost;
 
   if (s.repair.active) {
     if (!near || speed > c.RepairStopSpeed + 0.1 || s.activeFare) {
@@ -1067,11 +1073,12 @@ function updateRepairShop(g, dt) {
     shop.progress = clamp(s.repair.elapsed / repairDur, 0, 1);
     if (s.repair.elapsed >= repairDur) {
       const cost = s.repair.cost;
-      if ((g.cash || 0) >= cost && (Number.isFinite(p.hp) ? p.hp : 100) < 100) {
+      if ((g.cash || 0) >= cost && (needsRepair || needsAmmo)) {
         g.cash -= cost;
         g.score = g.cash;
-        p.hp = 100;
-        g.notice(`Repaired -$${cost}`, 'repair_done');
+        if (needsRepair) p.hp = 100;
+        if (needsAmmo && p.weapon) p.weapon.ammo = p.weapon.maxAmmo;
+        g.notice(needsRepair && needsAmmo ? `Repaired & Reloaded -$${cost}` : needsAmmo ? `Ammo reloaded -$${cost}` : `Repaired -$${cost}`, 'repair_done');
       } else {
         g.notice('Repair denied', 'repair_denied');
       }
@@ -1083,17 +1090,17 @@ function updateRepairShop(g, dt) {
 
   const wantsRepair = !!(g.input && (g.input.repair || g.input.interact));
   if (near && speed <= c.RepairStopSpeed) {
-    if (!needsRepair) {
+    if (!needsRepair && !needsAmmo) {
       // no-op
     } else if (blockedByPassenger) {
       if (wantsRepair) g.notice('Drop off passenger first', 'repair_denied');
     } else if (!canAfford) {
-      if (wantsRepair) g.notice(`Need $${shop.cost} to repair`, 'repair_denied');
+      if (wantsRepair) g.notice(`Need $${shop.cost} for pit stop`, 'repair_denied');
     } else if (wantsRepair || hp < 35) {
       s.repair.active = true;
       s.repair.elapsed = 0;
-      s.repair.cost = computeRepairCost(g, hp);
-      g.notice(`Repairing... $${s.repair.cost}`, 'repair_start');
+      s.repair.cost = totalCost;
+      g.notice(`Pit stop... $${s.repair.cost}`, 'repair_start');
     }
   }
 }
@@ -1345,9 +1352,13 @@ export function damageRival(g, r, amount, attacker) {
     s.bounties.push(bounty);
     g.items.push(bounty);
     if (r.archetype === 2) {
+      s.tech = (s.tech || 0) + 15;
       const wep = { x: wreckX + 2.0, z: wreckZ - 2.0, kind: 'weapon', active: true, amount: 1 };
       s.arcade.push(wep);
       g.items.push(wep);
+    }
+    if (isInterceptor) {
+      s.tech = (s.tech || 0) + 30;
     }
     if (stolenFare) {
       s.pickups.push({
@@ -1400,6 +1411,24 @@ function updateRivals(g, dt) {
   const s = g._city;
   const p = ensurePlayerCar(g);
   const rivals = s.rivals();
+  if (Array.isArray(s.hazards) && s.hazards.length) {
+    for (const h of s.hazards) {
+      if (!h.active) continue;
+      h.ttl -= dt;
+      if (h.ttl <= 0) { h.active = false; continue; }
+      for (const r of rivals) {
+        if (h.hit?.has(r)) continue;
+        if (dist2(r.x, r.z, h.x, h.z) <= (h.radius || 3.2)) {
+          h.hit?.add(r);
+          r.stunTimer = Math.max(r.stunTimer || 0, 2.2);
+          r.speed = (r.speed || 0) * 0.25;
+          damageRival(g, r, h.dmg || 20, 'player');
+          g.notice?.('Oil spin!', 'near');
+        }
+      }
+    }
+    s.hazards = s.hazards.filter(h => h.active);
+  }
   for (const r of rivals) {
     r._ramCooldown = Math.max(0, (r._ramCooldown || 0) - dt);
     if ((r.stunTimer || 0) > 0) {

@@ -1792,6 +1792,11 @@ public partial class Kart : RigidBody3D
             FireEmpShunt();
             TriggerSpeechBubble("EMP SHUNT!");
         }
+        else if (weapon.Class == GameManager.WeaponClass.Special)
+        {
+            weapon.Ammo--;
+            FireCraftedSpecial(weapon);
+        }
 
         if (!IsAI)
             TaxiMode.Instance?.AddCityHeat(DistrictRules.HeatWeaponGain);
@@ -1804,6 +1809,130 @@ public partial class Kart : RigidBody3D
         else
         {
             GameManager.Instance?.SyncWeaponState(OwnerPeerId);
+        }
+    }
+
+    private void FireCraftedSpecial(GameManager.Weapon weapon)
+    {
+        bool mk2 = weapon.Tier >= 2;
+        int dmg = WeaponCatalog.GetDamage(weapon.WeaponId, weapon.Tier);
+        switch (weapon.WeaponId)
+        {
+            case "oil_slick":
+            {
+                var hazard = new OilSlickHazard
+                {
+                    OwnerPeerId = OwnerPeerId,
+                    Damage = dmg,
+                    Radius = mk2 ? 4.4f : 3.2f,
+                    StunSeconds = 2.2f
+                };
+                Vector3 pos = GlobalPosition - GlobalTransform.Basis.Z * 2.8f;
+                pos.Y = 0.05f;
+                GetTree()?.CurrentScene?.AddChild(hazard);
+                hazard.GlobalPosition = pos;
+                TriggerSpeechBubble("OIL SLICK!");
+                break;
+            }
+            case "emp_horn":
+            {
+                float radius = mk2 ? 14.0f : 11.0f;
+                BroadcastAudioCue(AudioManager.Cue.Warning, -2.0f, 1.25f);
+                int hits = 0;
+                if (GameManager.Instance != null)
+                {
+                    foreach (int id in GameManager.Instance.GetRegisteredPlayerIds())
+                    {
+                        if (id == OwnerPeerId) continue;
+                        Kart target = GameManager.Instance.GetKart(id);
+                        if (target == null || !GodotObject.IsInstanceValid(target)) continue;
+                        if (target.GlobalPosition.DistanceTo(GlobalPosition) > radius) continue;
+                        hits++;
+                        target.ApplyStun(2.5f);
+                        GameManager.Instance.ApplyVehicleDamageFrom(id, dmg, OwnerPeerId);
+                        if (mk2) GameManager.Instance.TryGrantNitrous(OwnerPeerId, 1, 3);
+                    }
+                }
+                TriggerSpeechBubble(hits > 0 ? $"EMP HORN ({hits})!" : "EMP HORN!");
+                break;
+            }
+            case "side_flak":
+            {
+                BroadcastAudioCue(AudioManager.Cue.AssaultFire, -1.0f, 0.85f);
+                Vector3 right = GlobalTransform.Basis.X.Normalized();
+                float sideSign = -1.0f; // default driver-side left
+                float bestDist = 24.0f;
+                if (GameManager.Instance != null)
+                {
+                    foreach (int id in GameManager.Instance.GetRegisteredPlayerIds())
+                    {
+                        if (id == OwnerPeerId) continue;
+                        Kart target = GameManager.Instance.GetKart(id);
+                        if (target == null || !GodotObject.IsInstanceValid(target)) continue;
+                        float d = target.GlobalPosition.DistanceTo(GlobalPosition);
+                        if (d < bestDist)
+                        {
+                            bestDist = d;
+                            sideSign = (target.GlobalPosition - GlobalPosition).Dot(right) >= 0.0f ? 1.0f : -1.0f;
+                        }
+                    }
+                    Vector3 coneDir = right * sideSign;
+                    float cosHalf = Mathf.Cos(Mathf.DegToRad(22.5f));
+                    foreach (int id in GameManager.Instance.GetRegisteredPlayerIds())
+                    {
+                        if (id == OwnerPeerId) continue;
+                        Kart target = GameManager.Instance.GetKart(id);
+                        if (target == null || !GodotObject.IsInstanceValid(target)) continue;
+                        Vector3 diff = target.GlobalPosition - GlobalPosition;
+                        if (diff.Length() > 24.0f || diff.LengthSquared() < 0.01f) continue;
+                        if (diff.Normalized().Dot(coneDir) >= cosHalf)
+                        {
+                            target.ApplyCentralImpulse(coneDir * 22.0f * target.Mass);
+                            GameManager.Instance.ApplyVehicleDamageFrom(id, dmg, OwnerPeerId);
+                        }
+                    }
+                }
+                TriggerSpeechBubble("SIDE FLAK!");
+                break;
+            }
+            case "magnet_harpoon":
+            {
+                Vector3 fwd = GlobalTransform.Basis.Z.Normalized();
+                float cosHalf = Mathf.Cos(Mathf.DegToRad(14.0f));
+                Kart best = null;
+                float bestDist = 32.0f;
+                if (GameManager.Instance != null)
+                {
+                    foreach (int id in GameManager.Instance.GetRegisteredPlayerIds())
+                    {
+                        if (id == OwnerPeerId) continue;
+                        Kart target = GameManager.Instance.GetKart(id);
+                        if (target == null || !GodotObject.IsInstanceValid(target)) continue;
+                        Vector3 diff = target.GlobalPosition - GlobalPosition;
+                        float d = diff.Length();
+                        if (d <= bestDist && d > 0.01f && diff.Normalized().Dot(fwd) >= cosHalf)
+                        {
+                            bestDist = d;
+                            best = target;
+                        }
+                    }
+                    if (best != null)
+                    {
+                        best.ApplyEmpSlow(2.0f);
+                        GameManager.Instance.ApplyVehicleDamageFrom(best.OwnerPeerId, dmg, OwnerPeerId);
+                        int bounty = mk2 ? WeaponCatalog.HarpoonCashBountyMk2 : WeaponCatalog.HarpoonCashBountyMk1;
+                        GameManager.Instance.AwardPayout(OwnerPeerId, bounty);
+                        TaxiMode.Instance?.AddCashScore(OwnerPeerId, bounty);
+                        RunRecordManager.AwardResources(WeaponCatalog.HarpoonScrapBounty, 0, 0);
+                        TriggerSpeechBubble($"HARPOON +${bounty}!");
+                    }
+                    else
+                    {
+                        TriggerSpeechBubble("HARPOON MISSED");
+                    }
+                }
+                break;
+            }
         }
     }
 

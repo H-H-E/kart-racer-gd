@@ -22,7 +22,7 @@ function migrateRecords(r){
     distance:Math.max(0,rec.distance||0),
     seeds:rec.seeds&&typeof rec.seeds==='object'?rec.seeds:{},
     fares:Math.max(0,rec.fares||0),
-    schemaVersion:4,
+    schemaVersion:5,
     xp:Math.max(0,rec.xp||0),
     rank:Math.max(1,rec.rank||1),
     scrap:Math.max(0,rec.scrap||0),
@@ -33,8 +33,18 @@ function migrateRecords(r){
     permits,
     districtFares,
     interceptorsWrecked:Math.max(0,rec.interceptorsWrecked||0),
+    neon:Math.max(0,Math.floor(Number(rec.neon)||0)),
+    tech:Math.max(0,Math.floor(Number(rec.tech)||0)),
+    crafted:rec.crafted&&typeof rec.crafted==='object'?{...rec.crafted}:{},
+    startingWeapon:typeof rec.startingWeapon==='string'?rec.startingWeapon:'',
   }
 }
+const WEAPON_CATALOG=[
+  {Id:'oil_slick',Name:'OIL SLICK DROPPER',DropHint:'Scrap: Enforcers/Docks · Neon: Harbor',CraftScrap:100,CraftNeon:40,CraftTech:0,UpgradeScrap:150,UpgradeNeon:0,UpgradeTech:60,AmmoMk1:4,AmmoMk2:6,DamageMk1:20,DamageMk2:25},
+  {Id:'emp_horn',Name:'EMP HORN',DropHint:'Scrap: Docks · Neon: Harbor/Highway',CraftScrap:80,CraftNeon:90,CraftTech:0,UpgradeScrap:0,UpgradeNeon:120,UpgradeTech:80,AmmoMk1:3,AmmoMk2:4,DamageMk1:30,DamageMk2:35},
+  {Id:'side_flak',Name:'SIDE-WINDOW FLAK',DropHint:'Scrap: Docks · Tech: Gunners/Ringway',CraftScrap:140,CraftNeon:0,CraftTech:60,UpgradeScrap:200,UpgradeNeon:0,UpgradeTech:120,AmmoMk1:6,AmmoMk2:9,DamageMk1:35,DamageMk2:45},
+  {Id:'magnet_harpoon',Name:'BOUNTY HARPOON',DropHint:'Neon: Harbor · Tech: Gunners/Interceptors',CraftScrap:0,CraftNeon:100,CraftTech:100,UpgradeScrap:0,UpgradeNeon:160,UpgradeTech:160,AmmoMk1:3,AmmoMk2:4,DamageMk1:25,DamageMk2:35},
+]
 const DISTRICT_NAMES=['DOWNTOWN CORE','NEON HARBOR','INDUSTRIAL DOCKS','LOCKDOWN RINGWAY']
 const SECTOR_NAMES=['DOWNTOWN EXPRESSWAY','WATERFRONT CAUSEWAY','INDUSTRIAL VIADUCT','LOCKDOWN TUNNEL']
 const PERMIT_CATALOG=[
@@ -143,6 +153,8 @@ function bankProgression(shiftCleared){
     const dist=Math.floor(g.distance||0),td=g.takedowns||0,nm=g.nearMisses||0
     earnedXp=(forces?.ComputeEndlessXp?forces.ComputeEndlessXp(dist,td,nm):Math.floor(dist/15)+td*45+Math.min(80,nm)*8)+(g.road?.bonusXp||0)
     earnedScrap=(forces?.ComputeEndlessScrap?forces.ComputeEndlessScrap(dist,td):Math.floor(dist/40)+td*15)+(g.road?.bonusScrap||0)
+    records.neon=(records.neon||0)+(g.road?.neonCells||0)
+    records.tech=(records.tech||0)+(g.road?.tech||0)
     records.endlessTakedowns+=td
   }else if(g._city){
     const s=g._city
@@ -155,6 +167,8 @@ function bankProgression(shiftCleared){
     earnedScrap=(forces?.ComputeCityScrap
       ?forces.ComputeCityScrap(cs,ce,s.bountiesCollected||0,s.cratesBroken||0)
       :(shiftScrap+(s.bountiesCollected||0)*25+(s.cratesBroken||0)*10))+(s.scannerBonusScrap||0)+(s.extraBonusScrap||0)
+    records.neon=(records.neon||0)+(s.neonCells||0)
+    records.tech=(records.tech||0)+(s.tech||0)+(shiftCleared&&g.shift>=3?25:0)
     records.rivalsWrecked+=s.rivalsWrecked||0
     records.interceptorsWrecked=(records.interceptorsWrecked||0)+(s.interceptorsWrecked||0)
     if(Array.isArray(s.districtFares))for(let i=0;i<4;i++)records.districtFares[i]=(records.districtFares[i]||0)+(s.districtFares[i]||0)
@@ -224,11 +238,41 @@ function home(){
   const links=row()
   button('Garage',()=>garage(settings.vehicle),false,links)
   button('Permits',permitsMenu,false,links)
+  button('Chop Shop',chopShop,false,links)
   button('Online',online,false,links)
   const more=row()
   button('Records',stats,false,more)
   button('Settings',options,false,more)
   info('WASD / Arrows  ·  Space drift  ·  Shift boost')
+}
+function chopShop(){
+  setScreen('chop_shop')
+  const catalog=config.weapons?.craftables?.length?config.weapons.craftables:WEAPON_CATALOG
+  panel.innerHTML='<small>CHOP-SHOP ARMORY</small><h2>CRAFT &amp; LOADOUT</h2>'
+  info('SCRAP '+records.scrap+'  ·  NEON '+records.neon+'  ·  TECH '+records.tech)
+  for(const w of catalog){
+    const id=w.Id||w.id
+    const name=w.Name||w.name
+    const tier=Math.max(0,Math.min(2,records.crafted?.[id]||0))
+    const cs=tier<=0?(w.CraftScrap??0):(w.UpgradeScrap??0)
+    const cn=tier<=0?(w.CraftNeon??0):(w.UpgradeNeon??0)
+    const ct=tier<=0?(w.CraftTech??0):(w.UpgradeTech??0)
+    const canBuy=tier<2 && (forces?.CanCraftWeapon?forces.CanCraftWeapon(id,tier,records.scrap,records.neon,records.tech):(records.scrap>=cs&&records.neon>=cn&&records.tech>=ct))
+    const label=tier>=2?name+' · MK.II':tier===1?'UPGRADE '+name+' ('+cs+'S/'+cn+'N/'+ct+'T)':'CRAFT '+name+' ('+cs+'S/'+cn+'N/'+ct+'T)'
+    button(label,()=>{
+      if(!canBuy)return
+      records.scrap-=cs;records.neon-=cn;records.tech-=ct
+      records.crafted={...(records.crafted||{}),[id]:tier<=0?1:2}
+      save();chopShop()
+    },canBuy,panel,!canBuy)
+    if(tier>=1){
+      const eq=records.startingWeapon===id
+      button(eq?'EQUIPPED AS START':'Equip '+name+' as Start',()=>{
+        records.startingWeapon=id;save();chopShop()
+      },false,panel,eq)
+    }
+  }
+  back()
 }
 function permitsMenu(){
   setScreen('permits')
@@ -370,7 +414,7 @@ function start(mode,seed=Math.floor(Math.random()*2147483646)+1){
   balance=0;until=0
   const vIdx=Math.max(0,Math.min(5,settings.vehicle|0))
   const mLv=masteryLevel(records.cabMastery?.[vIdx]||0)
-  g=create(config,mode,seed,{...settings,masteryLevel:mLv,permits:[...(records.permits||['permit_downtown'])]},{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
+  g=create(config,mode,seed,{...settings,masteryLevel:mLv,permits:[...(records.permits||['permit_downtown'])],crafted:{...(records.crafted||{})},startingWeapon:records.startingWeapon||''},{notice,end:finish,pit:()=>finish('shift',g.mode!=='online')})
   setScreen('play')
   audio.play('countdown')
 }
