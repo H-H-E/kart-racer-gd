@@ -1169,6 +1169,8 @@ public partial class GameManager : Node
 
     public Weapon GetPlayerWeapon(int id) => _playerStates.TryGetValue(id, out var state) ? state.CurrentWeapon : null;
 
+    public bool HasPlayerWeapon(int id) => GetPlayerWeapon(id) != null;
+
     /// <summary>
     /// Authority-side weapon change. The broadcast carries the weapon and its ammo so clients
     /// stop guessing what the owner is holding.
