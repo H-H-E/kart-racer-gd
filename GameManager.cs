@@ -741,8 +741,9 @@ public partial class GameManager : Node
         {
             Vector3 wreckPos = targetKart != null && GodotObject.IsInstanceValid(targetKart) ? targetKart.GlobalPosition : Vector3.Zero;
             CustomerData? stolenPassenger = targetKart != null && GodotObject.IsInstanceValid(targetKart) ? targetKart.ActivePassenger : null;
-            bool hasAttacker = targetKart != null && GodotObject.IsInstanceValid(targetKart) && targetKart.TryGetRecentAttacker(out int creditedPeerId);
-            if (!hasAttacker) creditedPeerId = attackerPeerId;
+            int creditedPeerId = attackerPeerId;
+            if (targetKart != null && GodotObject.IsInstanceValid(targetKart) && targetKart.TryGetRecentAttacker(out int recentAttacker))
+                creditedPeerId = recentAttacker;
 
             targetKart?.BroadcastDestroyedAudio();
 
@@ -1194,7 +1195,7 @@ public partial class GameManager : Node
     {
         if (!_playerStates.TryGetValue(id, out var state) || state.CurrentWeapon == null || state.Money < cost)
             return false;
-        int maxAmmo = Math.Max(state.CurrentWeapon.MaxAmmo, state.CurrentWeapon.Ammo);
+        int maxAmmo = Mathf.Max(state.CurrentWeapon.MaxAmmo, state.CurrentWeapon.Ammo);
         if (state.CurrentWeapon.Ammo >= maxAmmo)
             return false;
         state.Money -= cost;

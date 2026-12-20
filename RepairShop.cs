@@ -284,7 +284,7 @@ public partial class RepairShop : Area3D
             if (hp < 100 && GameManager.Instance.TryPurchaseRepair(repair.PeerId, repair.Cost))
                 didRepair = true;
             var wep = GameManager.Instance.GetPlayerWeapon(repair.PeerId);
-            if (wep != null && wep.Ammo < Math.Max(wep.MaxAmmo, 1) && GameManager.Instance.TryPurchaseAmmo(repair.PeerId, WeaponCatalog.AmmoReloadCost))
+            if (wep != null && wep.Ammo < Mathf.Max(wep.MaxAmmo, 1) && GameManager.Instance.TryPurchaseAmmo(repair.PeerId, WeaponCatalog.AmmoReloadCost))
                 didReload = true;
 
             if (didRepair || didReload)
@@ -311,7 +311,7 @@ public partial class RepairShop : Area3D
         if (kart.ActivePassenger.HasValue) return "DROP OFF PASSENGER FIRST";
         bool needsRepair = GameManager.Instance.GetPlayerHealth(peerId) < 100;
         var wep = GameManager.Instance.GetPlayerWeapon(peerId);
-        bool needsAmmo = wep != null && wep.Ammo < Math.Max(wep.MaxAmmo, 1);
+        bool needsAmmo = wep != null && wep.Ammo < Mathf.Max(wep.MaxAmmo, 1);
         if (!needsRepair && !needsAmmo) return "ALREADY AT FULL HEALTH";
 
         int cost = (needsRepair ? ComputeCost(peerId) : 0) + (needsAmmo ? WeaponCatalog.AmmoReloadCost : 0);

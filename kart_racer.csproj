@@ -6,8 +6,8 @@
   </PropertyGroup>
   <!-- Off-spec experimental work kept out of the shipping build (see experimental/README.md). -->
   <ItemGroup>
-    <Compile Remove="web/**/*.cs;work/**/*.cs" />
-    <GodotSdkRootFiles Remove="web/**/*;work/**/*" />
+    <Compile Remove="work/**/*.cs" />
+    <GodotSdkRootFiles Remove="work/**/*" />
     <Compile Remove="experimental/**/*.cs" />
     <GodotSdkRootFiles Remove="experimental/**/*" />
     <!-- Subprocess test fixtures and their generated files are not game scripts. -->
