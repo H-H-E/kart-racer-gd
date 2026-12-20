@@ -97,6 +97,7 @@ func _run() -> void:
 		var player_zone := zones[0]
 		var rival_zone := zones[1]
 		player_zone.set("LoadTime", 0.05)
+		player_zone.set("Archetype", 2) # GameManager.CustomerArchetype.ThrillSeeker
 		rival_zone.set("LoadTime", 0.05)
 		for _step in 40:
 			if not bool(player.call("HasPassenger")):
@@ -139,7 +140,7 @@ func _run() -> void:
 	for child in taxi_mode.get_children():
 		if child is Area3D and child.name.begins_with("BountyCrate_"):
 			bounty_node = child as Node3D
-		elif child is Area3D and bool(child.get("IsRescuedFare")) == true:
+		elif child is Area3D and child.get("IsRescuedFare") == true:
 			rescued_zone = child as Node3D
 	_check(bounty_node != null, "wrecking Rival spawned a BountyCrate")
 	_check(rescued_zone != null, "wrecking Rival with passenger spawned a rescued PickupZone")

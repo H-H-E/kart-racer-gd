@@ -105,7 +105,7 @@ public partial class BumperCrate : Area3D
     {
         _collected = collected;
         _respawnTimer = collected ? RespawnSeconds : 0.0f;
-        Monitoring = !collected;
+        SetDeferred(PropertyName.Monitoring, !collected);
         if (_visual != null)
             _visual.Visible = !collected;
     }
