@@ -128,7 +128,9 @@ func _run() -> void:
 	_check(is_equal_approx(float(player.get("PanicMeter")), 0.0), "EMP Shunt caused zero player passenger panic")
 	_check(int(player.get("PendingBrawlEvents")) >= 1, "EMP Shunt recorded brawl event on player")
 
-	# Wreck Rival and verify BountyCrate + Rescued PickupZone spawn.
+	# Wreck Rival clear of player auto-magnet radius and verify BountyCrate + Rescued PickupZone spawn.
+	rival.set("linear_velocity", Vector3.ZERO)
+	rival.global_position = player.global_position + Vector3(18.0, 0.0, 0.0)
 	var money_before := int(gm.call("GetPlayerMoney", 1))
 	var nitrous_before := int(gm.call("GetNitrousCharges", 1))
 	gm.call("ApplyVehicleDamageFrom", 100, 999, 1)
