@@ -920,7 +920,6 @@ public partial class TrackBuilder : Node3D
     /// material and holds no gameplay state, so one draw call per group replaces several
     /// hundred nodes in the colour pass and again in the shadow pass.
     /// </summary>
-    internal Action<string, Mesh, Material, IEnumerable<Transform3D>> BatchObserver;
     private void FlushInstancedBatches()
     {
         AddInstancedBatch("RoadSurfaceBatch", _roadBatch, _roadMaterial);
@@ -950,7 +949,6 @@ public partial class TrackBuilder : Node3D
         for (int index = 0; index < transforms.Count; index++)
             multimesh.SetInstanceTransform(index, transforms[index]);
 
-        BatchObserver?.Invoke(name, multimesh.Mesh, material, transforms);
         var batchNode = new MultiMeshInstance3D
         {
             Name = name,
@@ -991,7 +989,6 @@ public partial class TrackBuilder : Node3D
             CustomAabb = ComputeMeshInstanceBounds(batch.Mesh, batch.Transforms)
         };
 
-        BatchObserver?.Invoke(name, batch.Mesh, batch.Material, batch.Transforms);
         for (int index = 0; index < batch.Transforms.Count; index++)
             multimesh.SetInstanceTransform(index, batch.Transforms[index]);
 
