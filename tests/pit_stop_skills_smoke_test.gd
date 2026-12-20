@@ -111,13 +111,13 @@ func _run() -> void:
 	_check(int(gm.call("GetPlayerMoney", 1)) == bank_before_reroll - 75, "RerollPitSkills charged $75")
 
 	# Enforce 5-passive skill cap while still permitting nitrous_pack consumable.
-	_check(bool(gm.call("TryPurchaseSkill", 1, "fare_radar")), "can draft 2nd passive skill (fare_radar)")
-	_check(bool(gm.call("TryPurchaseSkill", 1, "velvet_suspension")), "can draft 3rd passive skill (velvet_suspension)")
-	_check(bool(gm.call("TryPurchaseSkill", 1, "auto_flare")), "can draft 4th passive skill (auto_flare)")
-	_check(bool(gm.call("TryPurchaseSkill", 1, "double_fare_rig")), "can draft 5th passive skill (double_fare_rig)")
+	_check(bool(gm.call("TryPurchaseSkill", 1, "fare_radar", -1)), "can draft 2nd passive skill (fare_radar)")
+	_check(bool(gm.call("TryPurchaseSkill", 1, "velvet_suspension", -1)), "can draft 3rd passive skill (velvet_suspension)")
+	_check(bool(gm.call("TryPurchaseSkill", 1, "auto_flare", -1)), "can draft 4th passive skill (auto_flare)")
+	_check(bool(gm.call("TryPurchaseSkill", 1, "double_fare_rig", -1)), "can draft 5th passive skill (double_fare_rig)")
 	_check(int(gm.call("GetPassiveSkillCount", 1)) == 5, "GetPassiveSkillCount reports 5/5 cap reached")
-	_check(not bool(gm.call("TryPurchaseSkill", 1, "surge_meter")), "6th passive skill rejected at 5/5 cap")
-	_check(bool(gm.call("TryPurchaseSkill", 1, "nitrous_pack")), "nitrous_pack consumable succeeds even at 5/5 passive cap")
+	_check(not bool(gm.call("TryPurchaseSkill", 1, "surge_meter", -1)), "6th passive skill rejected at 5/5 cap")
+	_check(bool(gm.call("TryPurchaseSkill", 1, "nitrous_pack", -1)), "nitrous_pack consumable succeeds even at 5/5 passive cap")
 	_check(int(gm.call("GetNitrousCharges", 1)) == 3, "nitrous_pack granted 3 charges")
 
 	# Verify Auto-Flare intercepts 1 hit per Shift.
